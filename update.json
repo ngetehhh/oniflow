@@ -1,11 +1,11 @@
 {
-    "latest_version": "0.9.18-beta",
-    "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.18-beta/Oniflow-Setup-0.9.18-beta.exe",
-    "sha256": "10C3A4B39132E369F2F4AF3D71F0F0FF4D8A870A9BCBBE7DA92CD7F52EFC6499",
-    "release_notes": "Custom frame rate: pick 2x-10x or type any output FPS such as 60 or 59.94. Smarter scene-cut protection that follows the motion, so fast action is no longer frozen.",
+    "latest_version": "0.9.19-beta",
+    "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.19-beta/Oniflow-Setup-0.9.19-beta.exe",
+    "sha256": "BEFBD1B086149066615449A4BED4004E069EF1033872B1CD65DB34208473D8F2",
+    "release_notes": "Fixed updates failing with CERTIFICATE_VERIFY_FAILED on PCs that don't have the Let's Encrypt root certificate installed yet.",
     "patch": {
-        "from_version": "0.9.17-beta",
-        "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.18-beta/Oniflow-Patch-0.9.17-beta-to-0.9.18-beta.zip",
-        "sha256": "49B3085AE37498242322BE1951848DC348D4EE7B27379CC42E859D5E501E03F5"
+        "from_version": "0.9.18-beta",
+        "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.19-beta/Oniflow-Patch-0.9.18-beta-to-0.9.19-beta.zip",
+        "sha256": "36070E9486470400FD1516DC6482DFFD0C34988A9B473328662A5323B45129D8"
     }
 }
