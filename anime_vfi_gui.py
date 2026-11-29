@@ -8,8 +8,10 @@ import re
 import json
 import os
 import ctypes
+import functools
 import hashlib
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -84,7 +86,7 @@ DEFAULT_SETTINGS = {
     "default_output_format": "MP4",
     "default_slow_motion": "Off",
 }
-APP_VERSION = "0.9.18-beta"
+APP_VERSION = "0.9.19-beta"
 UPDATE_REQUEST_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "User-Agent": f"Oniflow/{APP_VERSION}",
@@ -104,6 +106,24 @@ def version_key(value: str) -> tuple[int, ...]:
 
 def update_is_newer(latest: str, current: str = APP_VERSION) -> bool:
     return version_key(latest) > version_key(current)
+
+
+@functools.lru_cache(maxsize=1)
+def https_context() -> ssl.SSLContext:
+    """Trust the Windows certificate store plus certifi's root list.
+
+    Python only sees root certificates that Windows has already installed, and
+    Windows adds some (such as Let's Encrypt's ISRG Root X1, used by GitHub's
+    download server) only after a browser needs them. Without certifi those PCs
+    fail every update download with CERTIFICATE_VERIFY_FAILED.
+    """
+    context = ssl.create_default_context()
+    try:
+        import certifi
+        context.load_verify_locations(cafile=certifi.where())
+    except (ImportError, OSError, ssl.SSLError):
+        pass
+    return context
 
 
 def parse_iso_datetime(value: object) -> datetime | None:
@@ -131,7 +151,7 @@ def load_update_config(path: Path = UPDATE_CONFIG_PATH) -> dict[str, str]:
 
 def fetch_update_manifest(manifest_url: str, timeout: int = 12) -> dict[str, str]:
     request = urllib.request.Request(manifest_url, headers=UPDATE_REQUEST_HEADERS)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urllib.request.urlopen(request, timeout=timeout, context=https_context()) as response:
         data = json.loads(response.read().decode("utf-8-sig"))
     update = {
         "latest_version": str(data["latest_version"]).strip(),
@@ -153,7 +173,7 @@ def fetch_update_manifest(manifest_url: str, timeout: int = 12) -> dict[str, str
 
 def fetch_github_release_update(release_api_url: str, channel: str = "beta", timeout: int = 12) -> dict[str, str]:
     request = urllib.request.Request(release_api_url, headers=UPDATE_REQUEST_HEADERS)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urllib.request.urlopen(request, timeout=timeout, context=https_context()) as response:
         releases = json.loads(response.read().decode("utf-8"))
     allow_prerelease = channel.lower() == "beta"
     for release in releases:
@@ -240,7 +260,7 @@ def download_update_file(
     filename = Path(urllib.parse.urlparse(download_url).path).name or fallback_filename
     target = output_dir / filename
     digest = hashlib.sha256()
-    with urllib.request.urlopen(download_url, timeout=30) as response, target.open("wb") as handle:
+    with urllib.request.urlopen(download_url, timeout=30, context=https_context()) as response, target.open("wb") as handle:
         total = int(response.headers.get("Content-Length") or 0)
         downloaded = 0
         last_report = 0.0
@@ -1518,7 +1538,7 @@ class AnimeVfiPro:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=8) as response:
+            with urllib.request.urlopen(request, timeout=8, context=https_context()) as response:
                 result = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             try:
