@@ -102,6 +102,23 @@ class ProductTests(unittest.TestCase):
         self.assertIn("-RequestPath", gui)
         self.assertTrue((ROOT / "build_patch.ps1").is_file())
 
+    def test_manifest_offers_the_patch_for_the_running_version(self):
+        manifest = json.loads((ROOT / "update.json").read_text(encoding="utf-8-sig"))
+        latest = manifest["latest_version"]
+        offered = {entry["from_version"] for entry in manifest["patches"]}
+        self.assertEqual(manifest["patch"]["from_version"], manifest["patches"][0]["from_version"])
+        for version in offered:
+            update = anime_vfi_gui.update_from_manifest(manifest, version)
+            self.assertEqual(update["update_kind"], "patch")
+            self.assertIn(f"Oniflow-Patch-{version}-to-{latest}.zip", update["patch_url"])
+        full = anime_vfi_gui.update_from_manifest(manifest, "0.9.1-beta")
+        self.assertNotIn("update_kind", full)
+        self.assertTrue(full["download_url"].endswith(f"Oniflow-Setup-{latest}.exe"))
+
+        # Older manifests with only the single "patch" entry still work.
+        legacy = {key: value for key, value in manifest.items() if key != "patches"}
+        self.assertEqual(anime_vfi_gui.update_from_manifest(legacy, manifest["patch"]["from_version"])["update_kind"], "patch")
+
     def test_patch_asset_matching_and_zip_validation(self):
         assets = [
             {"name": "Oniflow-Setup-0.9.9-beta.exe"},

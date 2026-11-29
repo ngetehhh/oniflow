@@ -7,5 +7,17 @@
     "from_version": "0.9.8-beta",
     "download_url": "https://github.com/OWNER/REPO/releases/download/v0.9.9-beta/Oniflow-Patch-0.9.8-beta-to-0.9.9-beta.zip",
     "sha256": "PASTE_PATCH_SHA256_HERE"
-  }
+  },
+  "patches": [
+    {
+      "from_version": "0.9.8-beta",
+      "download_url": "https://github.com/OWNER/REPO/releases/download/v0.9.9-beta/Oniflow-Patch-0.9.8-beta-to-0.9.9-beta.zip",
+      "sha256": "PASTE_PATCH_SHA256_HERE"
+    },
+    {
+      "from_version": "0.9.7-beta",
+      "download_url": "https://github.com/OWNER/REPO/releases/download/v0.9.9-beta/Oniflow-Patch-0.9.7-beta-to-0.9.9-beta.zip",
+      "sha256": "PASTE_PATCH_SHA256_HERE"
+    }
+  ]
 }

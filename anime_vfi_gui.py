@@ -153,21 +153,38 @@ def fetch_update_manifest(manifest_url: str, timeout: int = 12) -> dict[str, str
     request = urllib.request.Request(manifest_url, headers=UPDATE_REQUEST_HEADERS)
     with urllib.request.urlopen(request, timeout=timeout, context=https_context()) as response:
         data = json.loads(response.read().decode("utf-8-sig"))
+    return update_from_manifest(data)
+
+
+def update_from_manifest(data: dict, current_version: str | None = None) -> dict[str, str]:
+    """Read an update.json manifest and pick the patch made for the running version.
+
+    "patches" lists one patch per older version, so the manifest still offers a
+    small patch to anyone a few versions behind. The single "patch" entry is
+    kept for Oniflow 0.9.19 and older, which only read that one.
+    """
+    current_version = current_version or APP_VERSION
     update = {
         "latest_version": str(data["latest_version"]).strip(),
         "download_url": str(data["download_url"]).strip(),
         "sha256": str(data["sha256"]).strip().upper(),
         "release_notes": str(data.get("release_notes", "")).strip(),
     }
-    patch = data.get("patch") if isinstance(data.get("patch"), dict) else {}
-    if patch:
-        update.update({
-            "patch_from_version": str(patch.get("from_version", "")).strip(),
-            "patch_url": str(patch.get("download_url", "")).strip(),
-            "patch_sha256": str(patch.get("sha256", "")).strip().upper(),
-        })
-        if update["patch_from_version"] == APP_VERSION and update["patch_url"] and update["patch_sha256"]:
-            update["update_kind"] = "patch"
+    patches = [entry for entry in data.get("patches") or [] if isinstance(entry, dict)]
+    if isinstance(data.get("patch"), dict):
+        patches.append(data["patch"])
+    for patch in patches:
+        from_version = str(patch.get("from_version", "")).strip()
+        url = str(patch.get("download_url", "")).strip()
+        sha256 = str(patch.get("sha256", "")).strip().upper()
+        if from_version.lower() == current_version.lower() and url and sha256:
+            update.update({
+                "update_kind": "patch",
+                "patch_from_version": from_version,
+                "patch_url": url,
+                "patch_sha256": sha256,
+            })
+            break
     return update
 
 
