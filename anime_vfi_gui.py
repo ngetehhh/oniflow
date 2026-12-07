@@ -648,6 +648,9 @@ def _fractal_noise(width: int, height: int, cells: tuple[int, ...], seed: int):
     return (total - total.min()) / max(1e-6, float(total.max() - total.min()))
 
 
+TEXTURE_STRENGTH = 0.45  # textures stay a quiet backdrop, never brighter than this
+
+
 def _edge_fade(width: int, height: int):
     """Strong at the edges and corners, faint in the middle (the panel's radial mask)."""
     import numpy as np
@@ -655,7 +658,7 @@ def _edge_fade(width: int, height: int):
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     r = np.sqrt(((xx - width / 2) / (width / 2)) ** 2 + ((yy - height / 2) / (height / 2)) ** 2) / np.sqrt(2)
     stops_r, stops_a = [0, 0.3, 0.75, 1.0], [0.1, 0.12, 0.85, 1.0]
-    return np.interp(r, stops_r, stops_a).astype(np.float32)
+    return (np.interp(r, stops_r, stops_a) * TEXTURE_STRENGTH).astype(np.float32)
 
 
 def _snowflake(draw, x: float, y: float, size: float, angle: float, width: float, color, rng) -> None:

@@ -532,16 +532,17 @@ function drawCrystal(ctx, width, height, glow) {
 }
 
 // Strong at the edges and corners, faint in the middle.
+const TEXTURE_STRENGTH = 0.45; // textures stay a quiet backdrop, never brighter than this
+
 function fadeTowardsMiddle(ctx, width, height) {
   ctx.save();
   ctx.globalCompositeOperation = "destination-in";
   ctx.translate(width / 2, height / 2);
   ctx.scale(width / 2, height / 2);
   const mask = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.SQRT2);
-  mask.addColorStop(0, "rgba(0, 0, 0, 0.1)");
-  mask.addColorStop(0.3, "rgba(0, 0, 0, 0.12)");
-  mask.addColorStop(0.75, "rgba(0, 0, 0, 0.85)");
-  mask.addColorStop(1, "rgba(0, 0, 0, 1)");
+  for (const [at, alpha] of [[0, 0.1], [0.3, 0.12], [0.75, 0.85], [1, 1]]) {
+    mask.addColorStop(at, `rgba(0, 0, 0, ${alpha * TEXTURE_STRENGTH})`);
+  }
   ctx.fillStyle = mask;
   ctx.fillRect(-2, -2, 4, 4);
   ctx.restore();
