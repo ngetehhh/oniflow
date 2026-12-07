@@ -555,7 +555,15 @@ def apply_theme_tree(widget, mapping: dict[str, str]) -> None:
             widget._oniflow_theme_base = base
         except Exception:
             pass
-    changes = {option: mapping.get(value, value) for option, value in base.items()}
+    # Only touch what changes: every configure repaints the widget, which is slow in CustomTkinter.
+    applied = getattr(widget, "_oniflow_theme_applied", None) or base
+    wanted = {option: mapping.get(value, value) for option, value in base.items()}
+    changes = {option: value for option, value in wanted.items() if applied.get(option) != value}
+    if base:
+        try:
+            widget._oniflow_theme_applied = wanted
+        except Exception:
+            pass
     if changes:
         try:
             widget.configure(**changes)
@@ -754,9 +762,9 @@ def render_media_backdrop(source, width: int, height: int, effect: str, amount: 
 
 def media_video_filter(width: int, height: int, effect: str, amount: int, dim: int, mask: str = "") -> tuple[list[str], str]:
     """ffmpeg inputs and filter for a looping video background: the video drawn the same way
-    as render_media_backdrop draws a picture, at 20 frames per second."""
+    as render_media_backdrop draws a picture, at 15 frames per second (it is a background)."""
     keep = max(0.1, 1 - min(90, dim) / 100)
-    cover = f"fps=20,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1"
+    cover = f"fps=15,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1"
     darken = f"lutrgb=r=val*{keep:.2f}:g=val*{keep:.2f}:b=val*{keep:.2f}"
     sigma = max(0.0, amount * 0.25)
     if effect == "glass" and mask:
@@ -770,8 +778,21 @@ def media_video_filter(width: int, height: int, effect: str, amount: int, dim: i
     return [], f"[0:v]{cover}{blur},{darken},format=rgb24"
 
 
+_ICON_CACHE: dict[str, object] = {}
+
+
+def _window_icon_image(path: Path):
+    from PIL import ImageTk
+
+    key = str(path)
+    if key not in _ICON_CACHE:
+        with Image.open(path) as logo:
+            _ICON_CACHE[key] = ImageTk.PhotoImage(logo.convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS))
+    return _ICON_CACHE[key]
+
+
 class DropZone(tkinter.Canvas):
-    """The drop area: a rounded panel whose border glows, with two lights running around it."""
+    """The drop area: a rounded panel whose border glows, with a light running around it."""
 
     def __init__(self, app: "AnimeVfiPro", master, height: int) -> None:
         self.app = app
@@ -782,6 +803,7 @@ class DropZone(tkinter.Canvas):
         self.phase = 0.0
         self.hover = False
         self.items: list[tuple[int, int]] = []
+        self.painted: dict[int, str] = {}
         self.path: list[tuple[float, float]] = []
         self.bind("<Configure>", lambda _event: self._layout())
         self.bind("<Enter>", lambda _event: self._set_hover(True))
@@ -828,6 +850,7 @@ class DropZone(tkinter.Canvas):
         if self.winfo_width() < 20:
             return
         self.delete("all")
+        self.painted = {}
         self.configure(bg=self.colors["outside"])
         scale = self.scale
         outline = self._rounded_path(0.5, 12 * scale)
@@ -851,23 +874,43 @@ class DropZone(tkinter.Canvas):
                          font=("Segoe UI", -round(12 * scale)))
         self._paint()
 
-    def _paint(self) -> None:
-        import math
+    LEVELS = 24
 
-        panel, accent = self.colors["panel"], self.colors["accent"]
-        light = mix_color(accent, "#ffffff", 0.45)
-        boost = 1.25 if self.hover else 1.0
+    def _palette(self) -> tuple[list[str], list[str]]:
+        """Border colours for each brightness step, worked out once instead of every frame."""
+        key = (self.colors["panel"], self.colors["accent"], self.hover)
+        if getattr(self, "_palette_key", None) != key:
+            panel, accent = self.colors["panel"], self.colors["accent"]
+            light = mix_color(accent, "#ffffff", 0.45)
+            boost = 1.25 if self.hover else 1.0
+            cores, glows = [], []
+            for step in range(self.LEVELS + 1):
+                spot = step / self.LEVELS
+                core = mix_color(panel, accent, min(1.0, (0.45 + 0.55 * spot) * boost))
+                cores.append(mix_color(core, light, spot * 0.6))
+                glows.append(mix_color(panel, accent, min(1.0, (0.08 + 0.5 * spot) * boost)))
+            self._palette_key, self._palette_colors = key, (cores, glows)
+        return self._palette_colors
+
+    def _paint(self) -> None:
+        cores, glows = self._palette()
+        levels = self.LEVELS
+        phase = self.phase
         for (glow, core), (_x, _y, position) in zip(self.items, self.path):
-            # Two lights on opposite sides, each a soft bump along the border.
-            spot = 0.0
-            for offset in (0.0, 0.5):
-                gap = abs((position - self.phase - offset + 0.5) % 1.0 - 0.5)
-                spot = max(spot, math.exp(-((gap / 0.07) ** 2)))
-            core_level = min(1.0, (0.45 + 0.55 * spot) * boost)
-            glow_level = min(1.0, (0.08 + 0.5 * spot) * boost)
-            core_color = mix_color(mix_color(panel, accent, core_level), light, spot * 0.6)
-            self.itemconfigure(core, fill=core_color)
-            self.itemconfigure(glow, fill=mix_color(panel, accent, glow_level))
+            # One light running round with a fading tail. (Two lights on opposite sides made Tk
+            # repaint the whole area every frame; one keeps each repaint to a small strip.)
+            behind = (phase - position) % 1.0
+            if behind < 0.22:
+                step = round(levels * (1 - behind / 0.22) ** 2)
+            elif behind > 0.985:
+                step = round(levels * (behind - 0.985) / 0.015)
+            else:
+                step = 0
+            # Most of the border keeps its colour between frames; repaint only what changed.
+            if self.painted.get(core) != step:
+                self.painted[core] = step
+                self.itemconfigure(core, fill=cores[step])
+                self.itemconfigure(glow, fill=glows[step])
 
     def _animate(self) -> None:
         if not self.winfo_exists():
@@ -875,9 +918,9 @@ class DropZone(tkinter.Canvas):
         # Rest while Oniflow interpolates or is minimised, to leave the CPU to the job.
         busy = self.app.process is not None or self.app.root.state() == "iconic"
         if not busy and self.items:
-            self.phase = (self.phase + (0.012 if self.hover else 0.006)) % 1.0
+            self.phase = (self.phase + (0.016 if self.hover else 0.008)) % 1.0
             self._paint()
-        self.after(50 if not busy else 500, self._animate)
+        self.after(66 if not busy else 500, self._animate)
 
 
 class Backdrop:
@@ -1020,6 +1063,10 @@ class Backdrop:
     def _show(self, image) -> None:
         from PIL import ImageTk
 
+        # Reuse the same Tk image when the size matches: pasting is much cheaper than a new image.
+        if self.photo is not None and (self.photo.width(), self.photo.height()) == image.size:
+            self.photo.paste(image)
+            return
         self.photo = ImageTk.PhotoImage(image)
         self.label.configure(image=self.photo)
 
@@ -1077,7 +1124,7 @@ class Backdrop:
         frame, self.video_frame = self.video_frame, None
         if frame is not None:
             self._show(Image.frombuffer("RGB", self.video_size, frame, "raw", "RGB", 0, 1))
-        self.root.after(50, self._show_video_frame, process)
+        self.root.after(66, self._show_video_frame, process)
 
     def _resume_video_when_idle(self) -> None:
         if not self.video_paused or not self.active:
@@ -1564,8 +1611,9 @@ class AnimeVfiPro:
                     pass
             if logo_path.is_file():
                 try:
-                    # Apply per window and as the default for child dialogs.
-                    icon = PhotoImage(file=str(logo_path))
+                    # Apply per window and as the default for child dialogs. The logo is
+                    # 1080 px; decoding it for every window took ~0.6 s, so decode a small copy once.
+                    icon = _window_icon_image(logo_path)
                     window.iconphoto(False, icon)
                     window.iconphoto(True, icon)
                     icon_refs.append(icon)
