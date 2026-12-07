@@ -290,52 +290,100 @@ function outputFolder() {
 
 // ---------- Background ----------
 
-// Colour presets are textured: soft light glows of an accent, a light pattern and film grain,
-// so the panel never sits on a flat colour. A custom colour gets the "aurora" look in its own tint.
+// Colour themes in the Oniflow style: a plain background with one soft glow, and the panel's
+// surfaces and accent in the same colour. [background, name, glow, accent stops, field, line]
 const BG_COLORS = [
-  ["#080c17", "Oniflow", "aurora", "#6d5dfc"],
-  ["#0b0b0f", "Midnight", "dots", "#64748b"],
-  ["#1b1d22", "Graphite", "silk", "#94a3b8"],
-  ["#17123a", "Indigo", "mesh", "#8b5cf6"],
-  ["#062a3a", "Ocean", "aurora", "#22d3ee"],
-  ["#0c2418", "Forest", "mesh", "#34d399"],
-  ["#2a0d1c", "Wine", "silk", "#f43f5e"],
-  ["#2b1a07", "Amber", "aurora", "#f59e0b"],
+  ["#080c17", "Oniflow", "#6d5dfc", ["#6d5dfc", "#3b82f6", "#22d3ee"], "#0f1729", "#1f2c47"],
+  ["#0a0a0d", "Midnight", "#8b7cf6", ["#7c6cf0", "#a78bfa"], "#141418", "#26262e"],
+  ["#16181c", "Graphite", "#cbd5e1", ["#64748b", "#94a3b8"], "#1f2228", "#30343c"],
+  ["#120e2e", "Indigo", "#a855f7", ["#8b5cf6", "#d946ef"], "#1c1640", "#2e2560"],
+  ["#05202c", "Ocean", "#22d3ee", ["#0891b2", "#22d3ee"], "#0b2c3a", "#134457"],
+  ["#081d14", "Forest", "#34d399", ["#059669", "#34d399"], "#0f2a1e", "#1a4030"],
+  ["#220a16", "Wine", "#fb7185", ["#e11d48", "#fb7185"], "#311221", "#4a1d33"],
+  ["#1f1406", "Amber", "#f59e0b", ["#d97706", "#f59e0b"], "#2c1e0c", "#463013"],
 ];
 
-const GRAIN = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")";
+// Pictures and videos come in every colour, so their theme is neutral: white see-through surfaces.
+const FROST_THEME = {
+  "--bg": "#000",
+  "--glow": "transparent",
+  "--field": "rgba(255, 255, 255, 0.10)",
+  "--panel": "rgba(255, 255, 255, 0.08)",
+  "--line": "rgba(255, 255, 255, 0.22)",
+  "--line-hover": "rgba(255, 255, 255, 0.42)",
+  "--line-soft": "rgba(255, 255, 255, 0.14)",
+  "--accent": "#ffffff",
+  "--accent-soft": "rgba(255, 255, 255, 0.22)",
+  "--link": "#ffffff",
+  "--gradient": "linear-gradient(120deg, rgba(255, 255, 255, 0.40), rgba(255, 255, 255, 0.24))",
+  "--selected": "rgba(255, 255, 255, 0.26)",
+  "--title": "linear-gradient(120deg, #ffffff, #e2e8f0)",
+};
+
+function rgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
 
 function rgba(hex, alpha) {
-  const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  return `rgba(${rgb(hex).join(", ")}, ${alpha})`;
 }
 
-// A brighter version of a dark custom colour, used as its glow.
-function accentOf(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  const lift = (shift) => Math.min(255, Math.round(((n >> shift) & 255) * 2.6 + 40));
-  return "#" + [16, 8, 0].map((shift) => lift(shift).toString(16).padStart(2, "0")).join("");
+function toHex(values) {
+  return "#" + values.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, "0")).join("");
 }
 
-function textureFor(color) {
+function mix(hex, other, amount) {
+  const a = rgb(hex), b = rgb(other);
+  return toHex(a.map((v, i) => v + (b[i] - v) * amount));
+}
+
+// The same hue as a bright accent (for a custom colour): saturation at least 60%, given lightness.
+function bright(hex, lightness) {
+  const [r, g, b] = rgb(hex).map((v) => v / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  let h = 0;
+  if (d) h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  const sat = d ? d / (1 - Math.abs(max + min - 1)) : 0;
+  const s = d ? Math.max(sat, 0.6) : 0, l = lightness;
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h % 6) + 6) % 2 - 1)), m = l - c / 2;
+  const k = Math.floor(((h % 6) + 6) % 6);
+  const [r1, g1, b1] = [[c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x]][k];
+  return toHex([r1 + m, g1 + m, b1 + m].map((v) => v * 255));
+}
+
+function themeFor(color) {
   const preset = BG_COLORS.find(([value]) => value === color);
-  const [, , style, accent] = preset || [color, "", "aurora", accentOf(color)];
-  const layers = [GRAIN];
-  if (style === "aurora") {
-    layers.push(`radial-gradient(80% 55% at 0% 0%, ${rgba(accent, 0.30)}, transparent 70%)`,
-                `radial-gradient(70% 50% at 100% 100%, ${rgba(accent, 0.18)}, transparent 70%)`);
-  } else if (style === "mesh") {
-    layers.push(`radial-gradient(60% 45% at 15% 10%, ${rgba(accent, 0.28)}, transparent 70%)`,
-                `radial-gradient(55% 40% at 90% 35%, ${rgba(accent, 0.16)}, transparent 70%)`,
-                `radial-gradient(70% 45% at 30% 100%, ${rgba(accent, 0.20)}, transparent 70%)`);
-  } else if (style === "silk") {
-    layers.push(`repeating-linear-gradient(135deg, ${rgba(accent, 0.035)} 0 2px, transparent 2px 9px)`,
-                `linear-gradient(160deg, ${rgba(accent, 0.22)}, transparent 55%)`);
-  } else if (style === "dots") {
-    layers.push(`radial-gradient(${rgba(accent, 0.22)} 1px, transparent 1.4px) 0 0 / 14px 14px`,
-                `radial-gradient(90% 60% at 50% 0%, ${rgba(accent, 0.16)}, transparent 70%)`);
-  }
-  return layers.join(", ") + `, ${color}`;
+  const [, , glow, accents, field, line] = preset ||
+    [color, "", bright(color, 0.62), [bright(color, 0.48), bright(color, 0.66)], mix(color, "#ffffff", 0.05), mix(color, "#ffffff", 0.13)];
+  const first = accents[0], last = accents[accents.length - 1], middle = accents[Math.floor(accents.length / 2)];
+  const gradient = `linear-gradient(120deg, ${accents.join(", ")})`;
+  return {
+    "--bg": color,
+    "--glow": rgba(glow, 0.16),
+    "--field": field,
+    "--panel": rgba(field, 0.65),
+    "--line": line,
+    "--line-hover": mix(line, "#ffffff", 0.18),
+    "--line-soft": rgba(mix(line, "#ffffff", 0.25), 0.25),
+    "--accent": middle,
+    "--accent-soft": rgba(middle, 0.24),
+    "--link": mix(last, "#ffffff", 0.35),
+    "--gradient": gradient,
+    "--selected": `linear-gradient(120deg, ${rgba(first, 0.55)}, ${rgba(last, 0.5)})`,
+    "--title": gradient,
+  };
+}
+
+// A swatch shows its theme small: the background with its glow.
+function swatchBackground(color) {
+  const preset = BG_COLORS.find(([value]) => value === color);
+  return `radial-gradient(circle at 30% 25%, ${rgba(preset ? preset[2] : bright(color, 0.62), 0.55)}, ${color} 70%)`;
+}
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  for (const [name, value] of Object.entries(theme)) root.style.setProperty(name, value);
 }
 
 function fileUrl(file) {
@@ -367,8 +415,7 @@ function applyBackground() {
       media.appendChild(element);
     }
   }
-  root.style.setProperty("--bg", s.bgColor || "#080c17");
-  root.style.setProperty("--bg-texture", textureFor(s.bgColor || "#080c17"));
+  applyTheme(file ? FROST_THEME : themeFor(s.bgColor || "#080c17"));
   const amount = Number(s.bgAmount) || 0;
   document.body.classList.toggle("has-media", Boolean(file));
   document.body.classList.toggle("glass", Boolean(file) && s.bgEffect === "glass");
@@ -398,7 +445,7 @@ function buildSwatches() {
     swatch.className = "swatch";
     swatch.title = name;
     swatch.dataset.color = color;
-    swatch.style.background = textureFor(color);
+    swatch.style.background = swatchBackground(color);
     swatch.addEventListener("click", () => setSetting("bgColor", color));
     box.appendChild(swatch);
   }
@@ -429,7 +476,7 @@ function markSwatches() {
   }
   const custom = $("bg-swatches").querySelector(".swatch.custom");
   custom.classList.toggle("on", !preset);
-  custom.style.background = preset ? "" : textureFor(color);
+  custom.style.background = preset ? "" : swatchBackground(color);
   $("bg-custom-color").value = /^#[0-9a-f]{6}$/.test(color) ? color : "#080c17";
 }
 

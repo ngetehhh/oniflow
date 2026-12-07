@@ -26,7 +26,7 @@ import zipfile
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import PhotoImage, filedialog, messagebox
+from tkinter import PhotoImage, colorchooser, filedialog, messagebox
 
 import customtkinter as ctk
 from PIL import Image
@@ -86,6 +86,7 @@ DEFAULT_SETTINGS = {
     "default_output_format": "MP4",
     "default_slow_motion": "Off",
     "ae_extension_enabled": False,
+    "theme_color": "#080c17",
 }
 APP_VERSION = "0.9.19-beta"
 UPDATE_REQUEST_HEADERS = {
@@ -419,6 +420,157 @@ def split_model_label(label: str) -> tuple[str, str]:
 
 def join_model_label(family: str, version: str) -> str:
     return f"{family} {version}" if family == "RIFE" and version else family
+
+
+# Colour themes, the same as the After Effects panel's: a plain background with one soft glow,
+# and the surfaces and accent in the same colour. name: (background, glow, accent stops, field, line)
+THEME_PRESETS = {
+    "Oniflow": ("#080c17", "#6d5dfc", ("#6d5dfc", "#3b82f6", "#22d3ee"), "#0f1729", "#1f2c47"),
+    "Midnight": ("#0a0a0d", "#8b7cf6", ("#7c6cf0", "#a78bfa"), "#141418", "#26262e"),
+    "Graphite": ("#16181c", "#cbd5e1", ("#64748b", "#94a3b8"), "#1f2228", "#30343c"),
+    "Indigo": ("#120e2e", "#a855f7", ("#8b5cf6", "#d946ef"), "#1c1640", "#2e2560"),
+    "Ocean": ("#05202c", "#22d3ee", ("#0891b2", "#22d3ee"), "#0b2c3a", "#134457"),
+    "Forest": ("#081d14", "#34d399", ("#059669", "#34d399"), "#0f2a1e", "#1a4030"),
+    "Wine": ("#220a16", "#fb7185", ("#e11d48", "#fb7185"), "#311221", "#4a1d33"),
+    "Amber": ("#1f1406", "#f59e0b", ("#d97706", "#f59e0b"), "#2c1e0c", "#463013"),
+}
+DEFAULT_THEME_COLOR = THEME_PRESETS["Oniflow"][0]
+# The app is drawn in the Oniflow palette; a theme swaps these colours for its own.
+THEME_SURFACES = (
+    "#070b14", "#090d18", "#0b1120", "#0e1525", "#101728", "#111a2e", "#162238", "#18243a",
+    "#1b2940", "#263552", "#273449", "#273b59", "#334155", "#475569",
+)
+THEME_COLOR_OPTIONS = (
+    "fg_color", "border_color", "hover_color", "button_color", "button_hover_color", "progress_color",
+    "text_color", "dropdown_fg_color", "dropdown_hover_color", "scrollbar_button_color",
+    "scrollbar_button_hover_color", "selected_color", "selected_hover_color", "unselected_color",
+    "unselected_hover_color", "segmented_button_fg_color", "segmented_button_selected_color",
+    "segmented_button_selected_hover_color", "segmented_button_unselected_color",
+    "segmented_button_unselected_hover_color",
+)
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    value = int(color.lstrip("#")[:6], 16)
+    return (value >> 16) & 255, (value >> 8) & 255, value & 255
+
+
+def _hex(values) -> str:
+    return "#" + "".join(f"{max(0, min(255, round(v))):02x}" for v in values)
+
+
+def mix_color(color: str, other: str, amount: float) -> str:
+    a, b = _rgb(color), _rgb(other)
+    return _hex(a[i] + (b[i] - a[i]) * amount for i in range(3))
+
+
+def _luma(color: str) -> float:
+    r, g, b = _rgb(color)
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def bright_color(color: str, lightness: float) -> str:
+    """The same hue as a bright accent: saturation at least 60% at the given lightness."""
+    import colorsys
+
+    r, g, b = (v / 255 for v in _rgb(color))
+    hue, _, saturation = colorsys.rgb_to_hls(r, g, b)
+    if max(r, g, b) == min(r, g, b):
+        saturation = 0.0
+    else:
+        saturation = max(saturation, 0.6)
+    return _hex(v * 255 for v in colorsys.hls_to_rgb(hue, lightness, saturation))
+
+
+def theme_parts(color: str) -> tuple[str, str, tuple[str, ...], str, str]:
+    """A preset's colours, or a custom colour's, worked out the same way as the panel does."""
+    color = color.lower()
+    for preset in THEME_PRESETS.values():
+        if preset[0] == color:
+            return preset
+    return (
+        color,
+        bright_color(color, 0.62),
+        (bright_color(color, 0.48), bright_color(color, 0.66)),
+        mix_color(color, "#ffffff", 0.05),
+        mix_color(color, "#ffffff", 0.13),
+    )
+
+
+def theme_color_map(color: str) -> dict[str, str]:
+    """Oniflow palette colour -> the theme's colour. Empty for the Oniflow theme itself."""
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color or "") or color.lower() == DEFAULT_THEME_COLOR:
+        return {}
+    background, _, accents, _, line = theme_parts(color)
+    base_dark, base_line = _luma("#090d18"), _luma("#263552")
+    mapping = {}
+    for old in THEME_SURFACES:
+        step = (_luma(old) - base_dark) / (base_line - base_dark)
+        if step < 0:
+            mapping[old] = mix_color(background, "#000000", min(1.0, -step))
+        elif step <= 1:
+            mapping[old] = mix_color(background, line, step)
+        else:
+            mapping[old] = mix_color(line, "#ffffff", min(0.6, (step - 1) * 0.18))
+    # Filled controls carry white text, so they take the deepest accent stop.
+    accent, last = accents[0], accents[-1]
+    mapping.update({
+        "#287bb5": accent,
+        "#3292d0": mix_color(accent, "#ffffff", 0.15),
+        "#1d5f8c": mix_color(accent, "#000000", 0.3),
+        "#1f6aa5": accent,
+        "#144870": mix_color(accent, "#000000", 0.3),
+        "#2563eb": accent,
+        "#1d4ed8": mix_color(accent, "#000000", 0.15),
+        "#38bdf8": mix_color(last, "#ffffff", 0.35),
+        "#dbeafe": mix_color(last, "#ffffff", 0.8),
+    })
+    return mapping
+
+
+def apply_theme_tree(widget, mapping: dict[str, str]) -> None:
+    """Recolour a window and everything in it. Each widget keeps its Oniflow colours, so
+    themes can be switched any number of times."""
+    base = getattr(widget, "_oniflow_theme_base", None)
+    if base is None:
+        base = {}
+        for option in THEME_COLOR_OPTIONS:
+            try:
+                value = widget.cget(option)
+            except Exception:
+                continue
+            if isinstance(value, (list, tuple)) and len(value) == 2:
+                value = value[1]  # CustomTkinter's (light, dark) pair; Oniflow is always dark
+            if isinstance(value, str) and value.lower() in THEME_ALL_COLORS:
+                base[option] = value.lower()
+        try:
+            widget._oniflow_theme_base = base
+        except Exception:
+            pass
+    changes = {option: mapping.get(value, value) for option, value in base.items()}
+    if changes:
+        try:
+            widget.configure(**changes)
+        except Exception:
+            for option, value in changes.items():
+                try:
+                    widget.configure(**{option: value})
+                except Exception:
+                    pass
+    if isinstance(widget, ctk.CTkScrollableFrame):
+        # Its colour lives on an outer frame (recoloured above); this repaints the canvas too.
+        widget.configure(fg_color=widget._parent_frame.cget("fg_color"))
+    children = list(widget.winfo_children())
+    tab_buttons = getattr(widget, "_segmented_button", None)  # a tab view's buttons are not its children
+    if tab_buttons is not None and tab_buttons not in children:
+        children.append(tab_buttons)
+    for child in children:
+        apply_theme_tree(child, mapping)
+
+
+THEME_ALL_COLORS = frozenset(THEME_SURFACES) | {
+    "#287bb5", "#3292d0", "#1d5f8c", "#1f6aa5", "#144870", "#2563eb", "#1d4ed8", "#38bdf8", "#dbeafe",
+}
 
 
 def load_settings() -> dict[str, object]:
@@ -813,6 +965,7 @@ class AnimeVfiPro:
         ctk.CTkButton(
             actions, text="Import License", width=150, command=lambda: self._import_offline_license(window)
         ).pack(side="right", padx=(0, 10))
+        self._apply_theme(window)
 
     def _copy_device_id(self, value: str) -> None:
         self.root.clipboard_clear()
@@ -840,6 +993,10 @@ class AnimeVfiPro:
         window.grab_release()
         window.destroy()
         self.license_window = None
+
+    def _apply_theme(self, widget: object) -> None:
+        if widget is not None and widget.winfo_exists():
+            apply_theme_tree(widget, theme_color_map(str(self.settings.get("theme_color", DEFAULT_THEME_COLOR))))
 
     @staticmethod
     def _apply_window_icon(window: ctk.CTk | ctk.CTkToplevel) -> None:
@@ -1096,6 +1253,7 @@ class AnimeVfiPro:
             controls, text="START INTERPOLATION", width=210, fg_color="#2563eb", hover_color="#1d4ed8", command=self.start
         )
         self.start_button.pack(side="right", padx=8)
+        self._apply_theme(self.root)
 
     def _settings(self, parent: ctk.CTkFrame) -> None:
         ctk.CTkLabel(parent, text="JOB CONFIGURATION", font=("Segoe UI", 14, "bold"), text_color="#f8fafc").pack(
@@ -1477,6 +1635,7 @@ class AnimeVfiPro:
         toggle("Application", "confirm_exit", "Confirm before closing during processing")
         toggle("Application", "save_logs", "Save process logs")
         toggle("Application", "auto_check_updates", "Check for updates automatically")
+        self._build_theme_card(tab_content["Application"], window)
         self._build_ae_extension_card(tab_content["Application"], window)
         creator_card = ctk.CTkFrame(
             tab_content["Application"], fg_color="#111a2e", border_width=1, border_color="#263552"
@@ -1565,6 +1724,7 @@ class AnimeVfiPro:
         ctk.CTkButton(
             actions, text="Reset", fg_color="#475569", command=lambda: self._reset_settings(window)
         ).pack(side="right", pady=10)
+        self._apply_theme(window)
 
     def open_access(self) -> None:
         if not ACCESS_FEATURE_ENABLED:
@@ -1696,6 +1856,7 @@ class AnimeVfiPro:
             text_color="#64748b",
             wraplength=620,
         ).pack(padx=18, pady=(6, 0))
+        self._apply_theme(window)
 
     def _redeem_code(self, code: str, window: ctk.CTkToplevel) -> None:
         try:
@@ -2017,7 +2178,6 @@ class AnimeVfiPro:
             child.destroy()
         if not self.items:
             ctk.CTkLabel(self.queue_box, text="No videos added", text_color="#475569").pack(side="left", padx=16)
-            return
         for item in self.items:
             row = ctk.CTkFrame(self.queue_box, fg_color="#111a2e", width=280, height=48)
             row.pack(side="left", fill="y", padx=(0, 8))
@@ -2034,6 +2194,7 @@ class AnimeVfiPro:
                 hover_color="#991b1b",
                 command=lambda current=item: self.remove_queue_item(current),
             ).pack(side="right", padx=(0, 6))
+        self._apply_theme(self.queue_box)
 
     def remove_queue_item(self, item: QueueItem) -> None:
         if self.start_button.cget("state") == "disabled":
@@ -2083,6 +2244,7 @@ class AnimeVfiPro:
         )
         self.status_box.pack(fill="both", expand=True, padx=16, pady=(0, 16))
         self._render_process_status()
+        self._apply_theme(window)
 
     def _render_process_status(self) -> None:
         self.status_total.set(f"{len(self.process_status)} video{'s' if len(self.process_status) != 1 else ''} total")
@@ -2092,7 +2254,6 @@ class AnimeVfiPro:
             child.destroy()
         if not self.process_status:
             ctk.CTkLabel(self.status_box, text="No recent processes", text_color="#64748b").pack(pady=30)
-            return
         for item in self.process_status:
             row = ctk.CTkFrame(self.status_box, fg_color="#111a2e", height=66)
             row.pack(fill="x", padx=4, pady=4)
@@ -2115,6 +2276,7 @@ class AnimeVfiPro:
                 row, text="X", width=30, height=28, fg_color="#7f1d1d", hover_color="#991b1b",
                 command=lambda current=item: self.remove_process_status_item(current),
             ).pack(side="right", padx=(0, 8))
+        self._apply_theme(self.status_box)
 
     def remove_process_status_item(self, item: QueueItem) -> None:
         if item in self.process_status and item.status != "Processing":
@@ -2437,6 +2599,58 @@ class AnimeVfiPro:
         path = APP_DATA_ROOT / "runtime-config.json"
         path.write_text(json.dumps(config, indent=2), encoding="utf-8")
         return path
+
+    def _build_theme_card(self, parent: ctk.CTkScrollableFrame, window: ctk.CTkToplevel) -> None:
+        card = ctk.CTkFrame(parent, fg_color="#111a2e", border_width=1, border_color="#263552")
+        card.pack(fill="x", padx=14, pady=(18, 4))
+        ctk.CTkLabel(card, text="APPEARANCE", font=("Segoe UI", 12, "bold"), text_color="#38bdf8").pack(
+            anchor="w", padx=14, pady=(12, 2)
+        )
+        ctk.CTkLabel(
+            card, text="Colour of Oniflow. The last button picks any colour.", text_color="#b6c2d2", anchor="w"
+        ).pack(anchor="w", padx=14, pady=(0, 6))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(anchor="w", padx=14, pady=(0, 12))
+        swatches: dict[str, ctk.CTkButton] = {}
+
+        def choose(color: str) -> None:
+            self.settings["theme_color"] = color.lower()
+            self._save_settings_file(self.settings)
+            mark()
+            self._apply_theme(self.root)
+            self._apply_theme(window)
+            if self.status_window and self.status_window.winfo_exists():
+                self._apply_theme(self.status_window)
+
+        def pick_custom() -> None:
+            current = str(self.settings.get("theme_color", DEFAULT_THEME_COLOR))
+            picked = colorchooser.askcolor(color=current, title="Oniflow colour", parent=window)[1]
+            if picked:
+                choose(picked)
+
+        def mark() -> None:
+            current = str(self.settings.get("theme_color", DEFAULT_THEME_COLOR)).lower()
+            for color, button in swatches.items():
+                # Swatches show their own colours, so they stay out of the theme.
+                button.configure(border_color="#ffffff" if color == current else theme_parts(color)[1])
+            custom.configure(border_color="#ffffff" if current not in swatches else "#475569")
+
+        for name, (color, glow, *_rest) in THEME_PRESETS.items():
+            button = ctk.CTkButton(
+                row, text="", width=30, height=30, corner_radius=15, border_width=2,
+                fg_color=mix_color(color, glow, 0.25), hover_color=mix_color(color, glow, 0.4),
+                border_color=glow, command=lambda value=color: choose(value),
+            )
+            button.pack(side="left", padx=(0, 6))
+            button._oniflow_theme_base = {}  # type: ignore[attr-defined]
+            swatches[color] = button
+        custom = ctk.CTkButton(
+            row, text="+", width=30, height=30, corner_radius=15, border_width=2, fg_color="#1f2937",
+            hover_color="#374151", border_color="#475569", text_color="#f8fafc", command=pick_custom,
+        )
+        custom.pack(side="left")
+        custom._oniflow_theme_base = {}  # type: ignore[attr-defined]
+        mark()
 
     def _build_ae_extension_card(self, parent: ctk.CTkScrollableFrame, window: ctk.CTkToplevel) -> None:
         card = ctk.CTkFrame(parent, fg_color="#111a2e", border_width=1, border_color="#263552")

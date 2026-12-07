@@ -1,18 +1,23 @@
-/* Oniflow for After Effects: a compact layout for a short AE panel, Oniflow palette with an
-   indigo-to-cyan accent. */
+/* Oniflow for After Effects: a compact layout for a short AE panel. The colour theme (these
+   defaults are "Oniflow") is set by main.js from the Background setting. */
 :root {
   --bg: #080c17;
+  --glow: rgba(109, 93, 252, 0.16);
   --field: #0f1729;
+  --panel: rgba(15, 23, 41, 0.65);
   --line: #1f2c47;
+  --line-hover: #3b5480;
   --line-soft: rgba(99, 132, 190, 0.12);
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.22);
+  --link: #93c5fd;
+  --selected: linear-gradient(120deg, rgba(109, 93, 252, 0.5), rgba(59, 130, 246, 0.5));
+  --title: var(--gradient);
   --text: #e6edf7;
   --soft: #b6c2d2;
   --muted: #8392aa;
   --dim: #56637c;
-  --indigo: #6d5dfc;
-  --blue: #3b82f6;
-  --cyan: #22d3ee;
-  --gradient: linear-gradient(120deg, var(--indigo), var(--blue) 50%, var(--cyan));
+  --gradient: linear-gradient(120deg, #6d5dfc, #3b82f6 50%, #22d3ee);
   --danger: #fb7185;
   --ok: #34d399;
 }
@@ -34,9 +39,9 @@ body { background: transparent; }
   inset: 0;
   z-index: -1;
   overflow: hidden;
-  background: var(--bg-texture, var(--bg));
+  background: radial-gradient(110% 40% at 0% 0%, var(--glow), transparent 70%), var(--bg);
 }
-body.has-media #backdrop { background: var(--bg); }
+body.has-media #backdrop { background: #000; }
 #backdrop-media, #backdrop-dim { position: absolute; inset: 0; }
 #backdrop-media { transition: filter 0.2s; }
 #backdrop-media img, #backdrop-media video { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -62,6 +67,21 @@ body.glass button.back {
 body.glass header { border-bottom-color: rgba(255, 255, 255, 0.2); }
 body.glass select option { background: #1b2233; }
 body.glass .segmented button.on { background: rgba(255, 255, 255, 0.22); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4); }
+/* Frost (picture or video): see-through surfaces with a light blur so text stays readable. */
+body.has-media:not(.glass) header,
+body.has-media:not(.glass) .selection,
+body.has-media:not(.glass) .segmented,
+body.has-media:not(.glass) select,
+body.has-media:not(.glass) input[type="text"],
+body.has-media:not(.glass) .job,
+body.has-media:not(.glass) .message,
+body.has-media:not(.glass) .path,
+body.has-media:not(.glass) button.ghost,
+body.has-media:not(.glass) button.back {
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+body.has-media select option { background: #1f2024; }
 /* Keep text readable on bright pictures. */
 body.has-media h2,
 body.has-media .row > label,
@@ -70,7 +90,7 @@ body.has-media .note,
 body.has-media .stats,
 body.has-media #job-step { color: rgba(255, 255, 255, 0.78); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); }
 body.has-media .toggle, body.has-media .page-head strong, body.has-media .selection .name { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); }
-body.glass .segmented button { color: rgba(255, 255, 255, 0.8); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5); }
+body.has-media .segmented button { color: rgba(255, 255, 255, 0.8); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5); }
 
 button { font: inherit; cursor: pointer; color: inherit; }
 button:disabled { cursor: default; }
@@ -89,7 +109,7 @@ header {
 header strong {
   font-size: 13px;
   font-weight: 700;
-  background: var(--gradient);
+  background: var(--title);
   -webkit-background-clip: text;
   color: transparent;
 }
@@ -123,7 +143,7 @@ button.icon {
   transition: color 0.15s, background 0.15s;
 }
 button.icon:hover { color: var(--text); background: var(--field); }
-button.icon.on { color: #fff; background: rgba(59, 130, 246, 0.25); }
+button.icon.on { color: #fff; background: var(--accent-soft); }
 
 /* ---------- Page ---------- */
 
@@ -144,8 +164,8 @@ h2 {
 .count {
   padding: 0 5px;
   border-radius: 999px;
-  background: rgba(59, 130, 246, 0.18);
-  color: #bfdbfe;
+  background: var(--accent-soft);
+  color: #fff;
   font-size: 9px;
   font-weight: 700;
 }
@@ -168,8 +188,8 @@ select, input[type="text"] {
   border-radius: 6px;
   font: inherit;
 }
-select:hover, input[type="text"]:hover { border-color: #33476b; }
-select:focus, input[type="text"]:focus { outline: none; border-color: var(--blue); }
+select:hover, input[type="text"]:hover { border-color: var(--line-hover); }
+select:focus, input[type="text"]:focus { outline: none; border-color: var(--accent); }
 option { background: var(--field); }
 
 .segmented {
@@ -196,7 +216,7 @@ option { background: var(--field); }
   text-overflow: ellipsis;
 }
 .segmented button:hover { color: var(--text); }
-.segmented button.on { background: linear-gradient(120deg, rgba(109, 93, 252, 0.5), rgba(59, 130, 246, 0.5)); color: #fff; }
+.segmented button.on { background: var(--selected); color: #fff; }
 
 button.primary {
   width: 100%;
@@ -210,7 +230,7 @@ button.primary {
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.03em;
-  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.3);
+  box-shadow: 0 4px 14px var(--accent-soft);
   transition: background-position 0.4s, transform 0.1s;
 }
 button.primary:hover:not(:disabled) { background-position: 100% 0; }
@@ -227,16 +247,16 @@ button.ghost {
   font-size: 10px;
   font-weight: 600;
 }
-button.ghost:hover { border-color: #3b5480; }
+button.ghost:hover { border-color: var(--line-hover); }
 
 button.text {
   padding: 0;
   border: 0;
   background: none;
-  color: #93c5fd;
+  color: var(--link);
   font-weight: 600;
 }
-button.text:hover:not(:disabled) { color: var(--cyan); }
+button.text:hover:not(:disabled) { color: #fff; }
 button.text:disabled { opacity: 0.4; }
 
 /* ---------- Selection ---------- */
@@ -248,7 +268,7 @@ button.text:disabled { opacity: 0.4; }
   max-height: 92px;
   overflow-y: auto;
   border-radius: 7px;
-  background: rgba(15, 23, 41, 0.6);
+  background: var(--panel);
   border: 1px solid var(--line-soft);
 }
 .selection li { display: flex; align-items: center; gap: 6px; height: 21px; padding: 0 7px; }
@@ -275,8 +295,8 @@ button.text:disabled { opacity: 0.4; }
   margin-top: 9px;
   padding: 8px 9px;
   border-radius: 8px;
-  background: rgba(15, 23, 41, 0.7);
-  border: 1px solid rgba(59, 130, 246, 0.3);
+  background: var(--panel);
+  border: 1px solid var(--line);
 }
 .job-head { display: flex; align-items: baseline; gap: 8px; }
 .job-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -284,7 +304,7 @@ button.text:disabled { opacity: 0.4; }
 .percent {
   font-size: 13px;
   font-weight: 800;
-  background: var(--gradient);
+  background: var(--title);
   -webkit-background-clip: text;
   color: transparent;
 }
@@ -308,7 +328,7 @@ button.text:disabled { opacity: 0.4; }
 .queue li { display: flex; align-items: center; gap: 6px; height: 19px; }
 .queue .icon { flex: none; width: 12px; text-align: center; font-size: 10px; color: var(--dim); }
 .queue .state { flex: none; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
-.queue li.active .icon { color: var(--cyan); animation: pulse 1.2s ease-in-out infinite; }
+.queue li.active .icon { color: var(--link); animation: pulse 1.2s ease-in-out infinite; }
 .queue li.active .name { color: #fff; }
 .queue li.done .icon { color: var(--ok); }
 .queue li.failed .icon, .queue li.failed .state { color: var(--danger); }
@@ -319,7 +339,7 @@ button.text:disabled { opacity: 0.4; }
   margin: 9px 0 0;
   padding: 7px 9px;
   border-radius: 7px;
-  background: rgba(15, 23, 41, 0.7);
+  background: var(--panel);
   border: 1px solid var(--line-soft);
   color: var(--soft);
   font-size: 10px;
@@ -346,7 +366,7 @@ button.back {
   font-size: 10px;
   font-weight: 600;
 }
-button.back:hover { color: #fff; border-color: #3b5480; }
+button.back:hover { color: #fff; border-color: var(--line-hover); }
 
 .path-row { display: flex; gap: 5px; margin-top: 5px; align-items: center; }
 .path {
@@ -370,7 +390,7 @@ button.back:hover { color: #fff; border-color: #3b5480; }
   width: 26px;
   height: 14px;
   border-radius: 999px;
-  background: #1b2740;
+  background: var(--field);
   border: 1px solid var(--line);
   transition: background 0.2s;
 }
@@ -410,7 +430,7 @@ button.back:hover { color: #fff; border-color: #3b5480; }
   height: 13px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.55);
+  box-shadow: 0 0 0 3px var(--accent-soft);
   cursor: pointer;
 }
 .slider b { flex: none; width: 30px; text-align: right; color: var(--soft); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -428,6 +448,6 @@ button.back:hover { color: #fff; border-color: #3b5480; }
 .missing-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 10px; }
 
 ::-webkit-scrollbar { width: 5px; }
-::-webkit-scrollbar-thumb { background: #22314f; border-radius: 3px; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
 
 .hidden { display: none !important; }

@@ -618,6 +618,22 @@ class ProductTests(unittest.TestCase):
         self.assertEqual(anime_vfi_gui.join_model_label("RIFE", "4.6"), "RIFE 4.6")
         self.assertEqual(anime_vfi_gui.join_model_label("GMFSS", "4.6"), "GMFSS")
 
+    def test_colour_themes_match_the_panel_and_keep_oniflow_unchanged(self):
+        gui = anime_vfi_gui
+        self.assertEqual(gui.DEFAULT_SETTINGS["theme_color"], gui.DEFAULT_THEME_COLOR)
+        self.assertEqual(gui.theme_color_map(gui.DEFAULT_THEME_COLOR), {})
+        self.assertEqual(gui.theme_color_map("not a colour"), {})
+        wine = gui.theme_color_map(gui.THEME_PRESETS["Wine"][0])
+        self.assertEqual(wine["#090d18"], gui.THEME_PRESETS["Wine"][0])
+        self.assertEqual(wine["#287bb5"], gui.THEME_PRESETS["Wine"][2][0])
+        custom = gui.theme_color_map("#3a1f5c")
+        self.assertTrue(all(len(value) == 7 and value.startswith("#") for value in custom.values()))
+        # The After Effects panel offers the same presets.
+        panel = (ROOT / "ae-extension" / "main.js").read_text(encoding="utf-8")
+        for name, (color, *_rest) in gui.THEME_PRESETS.items():
+            self.assertIn(f'["{color}", "{name}"', panel)
+        self.assertIn("FROST_THEME", panel)
+
     def test_after_effects_panel_setting_and_job_entry_point(self):
         source = inspect.getsource(anime_vfi_gui)
         self.assertIn("ae_extension_enabled", anime_vfi_gui.DEFAULT_SETTINGS)
