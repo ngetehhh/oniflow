@@ -473,6 +473,8 @@ button.back:hover { color: #fff; border-color: var(--line-hover); }
 .slider b { flex: none; width: 30px; text-align: right; color: var(--soft); font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .note { margin: 10px 0 0; color: var(--dim); font-size: 10px; }
+.reset-row { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+#reset-settings.confirm { border-color: #f87171; color: #fca5a5; }
 .note button { font-size: 10px; }
 
 /* ---------- Oniflow missing ---------- */

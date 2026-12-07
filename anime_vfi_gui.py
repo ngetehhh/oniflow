@@ -2368,7 +2368,8 @@ class AnimeVfiPro:
         actions.pack(fill="x", padx=16, pady=(0, 16))
         ctk.CTkButton(actions, text="Save Changes", width=130, command=save).pack(side="right", padx=(8, 12), pady=10)
         ctk.CTkButton(
-            actions, text="Reset", fg_color="#475569", command=lambda: self._reset_settings(window)
+            actions, text="Reset to Default", width=130, fg_color="#475569", hover_color="#64748b",
+            command=lambda: self._reset_settings(window)
         ).pack(side="right", pady=10)
         self._apply_theme(window)
 
@@ -2528,10 +2529,18 @@ class AnimeVfiPro:
             messagebox.showerror("Access Code", str(exc), parent=window)
 
     def _reset_settings(self, window: ctk.CTkToplevel) -> None:
-        self.settings = dict(DEFAULT_SETTINGS)
+        if not messagebox.askyesno(
+            "Reset to Default",
+            "Put every setting back to its default, including the colour and background?",
+            parent=window,
+        ):
+            return
+        # When updates were last checked is a record, not a choice, so it stays.
+        self.settings = {**DEFAULT_SETTINGS, "last_update_check": self.settings.get("last_update_check", "")}
         self._save_settings_file(self.settings)
         self._apply_job_defaults()
         window.destroy()
+        self._apply_appearance()
         self._log("Settings restored to defaults.")
 
     def _apply_job_defaults(self) -> None:

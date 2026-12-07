@@ -240,8 +240,8 @@ function readAppSettings() {
 
 // ---------- Panel settings ----------
 
-function loadPanelSettings() {
-  state.settings = { ...DEFAULT_PANEL_SETTINGS, ...readJson(PANEL_SETTINGS_FILE, {}) };
+function loadPanelSettings(saved = readJson(PANEL_SETTINGS_FILE, {})) {
+  state.settings = { ...DEFAULT_PANEL_SETTINGS, ...saved };
   if (!QUALITIES.includes(state.settings.quality)) {
     const quality = readAppSettings().default_interpolation_quality;
     state.settings.quality = QUALITIES.includes(quality) ? quality : "Normal";
@@ -255,6 +255,32 @@ function savePanelSettings() {
   } catch (error) {
     // The settings then only last for this session.
   }
+}
+
+// The first click asks, the second resets: everything set in this panel goes back to its default.
+let resetTimer = 0;
+function resetPanelSettings() {
+  const button = $("reset-settings");
+  if (!button.classList.contains("confirm")) {
+    button.classList.add("confirm");
+    button.textContent = "Click again to reset everything";
+    resetTimer = setTimeout(() => {
+      button.classList.remove("confirm");
+      button.textContent = "Reset to default";
+    }, 4000);
+    return;
+  }
+  clearTimeout(resetTimer);
+  button.classList.remove("confirm");
+  button.textContent = "Reset to default";
+  loadPanelSettings({});
+  savePanelSettings();
+  $("custom-fps").value = state.settings.customFps;
+  fillFrameRates();
+  $("custom-fps").classList.toggle("hidden", $("frame-rate").value !== "custom");
+  fillModels();
+  renderSettings();
+  renderSummary();
 }
 
 function setSetting(key, value) {
@@ -1315,6 +1341,7 @@ function start() {
   $("open-folder").addEventListener("change", (event) => setSetting("openFolder", event.target.checked));
   $("browse").addEventListener("click", browseFolder);
   $("open-app").addEventListener("click", openApp);
+  $("reset-settings").addEventListener("click", resetPanelSettings);
   $("interpolate").addEventListener("click", interpolate);
   $("cancel").addEventListener("click", cancel);
   fillFrameRates();
