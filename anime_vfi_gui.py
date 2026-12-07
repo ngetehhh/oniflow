@@ -601,13 +601,14 @@ def remove_ae_extension() -> None:
 def ae_job_command(job: dict[str, object], settings: dict[str, object], runtime_config: Path) -> list[str]:
     config = json.loads(BASE_CONFIG_PATH.read_text(encoding="utf-8"))
     backends = available_backends(config)
-    backend = next(
-        (item for item in backends if backend_label(item) == settings["default_backend"]), backends[0]
-    )
+    # The panel may pick its own model and profile; otherwise the app's defaults apply.
+    model = job.get("backend") or settings["default_backend"]
+    backend = next((item for item in backends if backend_label(item) == model), backends[0])
+    profile = job.get("profile") or settings["default_profile"]
     return [
         str(pipeline_python()), str(pipeline_script()), "run", str(job["input"]), str(job["output"]),
         "--backend", backend,
-        "--mode", "anime" if settings["default_profile"] == "Anime" else "live-action",
+        "--mode", "anime" if profile == "Anime" else "live-action",
         *frame_rate_arguments(str(job["frame_rate"])),
         "--scale", QUALITY_SCALES[str(job.get("quality") or settings["default_interpolation_quality"])],
         "--config", str(runtime_config),
@@ -2393,18 +2394,25 @@ class AnimeVfiPro:
         ctk.CTkLabel(
             card,
             text="Interpolate selected layers directly inside After Effects with the Oniflow engine and your "
-            "settings here. After installing, restart After Effects and open Window > Extensions > Oniflow.",
+            "settings here. The panel updates itself together with Oniflow. After turning it on, restart "
+            "After Effects and open Window > Extensions > Oniflow.",
             text_color="#b6c2d2",
             wraplength=620,
             justify="left",
         ).pack(anchor="w", padx=14, pady=(0, 6))
+        enabled = ctk.BooleanVar(value=bool(ae_extension_installed_version()))
+        switch = ctk.CTkSwitch(
+            card,
+            text="Enable Oniflow panel in After Effects",
+            variable=enabled,
+            fg_color="#1b2940",
+            progress_color="#287bb5",
+            button_color="#dbeafe",
+            button_hover_color="#ffffff",
+        )
+        switch.pack(anchor="w", padx=14, pady=(4, 6))
         status = ctk.CTkLabel(card, text="", text_color="#94a3b8", anchor="w", justify="left")
-        status.pack(fill="x", padx=14)
-        actions = ctk.CTkFrame(card, fg_color="transparent")
-        actions.pack(fill="x", padx=14, pady=(8, 12))
-        install_button = ctk.CTkButton(actions, text="", width=170)
-        install_button.pack(side="left", padx=(0, 8))
-        remove_button = ctk.CTkButton(actions, text="Remove Panel", width=130, fg_color="#475569")
+        status.pack(fill="x", padx=14, pady=(0, 12))
 
         def refresh() -> None:
             versions = installed_after_effects()
@@ -2412,37 +2420,30 @@ class AnimeVfiPro:
             installed = ae_extension_installed_version()
             state = f"Installed (v{installed})" if installed else "Not installed"
             status.configure(text=f"{state}  |  {found}")
-            install_button.configure(text="Reinstall Panel" if installed else "Install Panel")
-            if installed:
-                remove_button.pack(side="left")
+            enabled.set(bool(installed))
+
+        def toggle() -> None:
+            if enabled.get():
+                try:
+                    target = install_ae_extension()
+                except Exception as exc:
+                    messagebox.showerror("After Effects Panel", f"The panel could not be installed.\n\n{exc}", parent=window)
+                    refresh()
+                    return
+                self._log(f"After Effects panel installed: {target}")
+                messagebox.showinfo(
+                    "After Effects Panel",
+                    "The Oniflow panel is installed.\n\nRestart After Effects, then open Window > Extensions > Oniflow.",
+                    parent=window,
+                )
             else:
-                remove_button.pack_forget()
-
-        def install() -> None:
-            try:
-                target = install_ae_extension()
-            except Exception as exc:
-                messagebox.showerror("After Effects Panel", f"The panel could not be installed.\n\n{exc}", parent=window)
-                return
-            self.settings["ae_extension_enabled"] = True
+                remove_ae_extension()
+                self._log("After Effects panel removed.")
+            self.settings["ae_extension_enabled"] = enabled.get()
             self._save_settings_file(self.settings)
-            self._log(f"After Effects panel installed: {target}")
-            refresh()
-            messagebox.showinfo(
-                "After Effects Panel",
-                "The Oniflow panel is installed.\n\nRestart After Effects, then open Window > Extensions > Oniflow.",
-                parent=window,
-            )
-
-        def remove() -> None:
-            remove_ae_extension()
-            self.settings["ae_extension_enabled"] = False
-            self._save_settings_file(self.settings)
-            self._log("After Effects panel removed.")
             refresh()
 
-        install_button.configure(command=install)
-        remove_button.configure(command=remove)
+        switch.configure(command=toggle)
         refresh()
 
     def _refresh_ae_extension(self) -> None:

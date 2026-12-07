@@ -7,55 +7,102 @@
 </head>
 <body>
   <header>
-    <img src="logo.png" alt="">
+    <div class="logo"><img src="logo.png" alt=""></div>
     <div class="brand">
-      <strong>ONIFLOW</strong>
-      <span>AI VIDEO INTERPOLATION</span>
+      <strong>Oniflow</strong>
+      <span>for After Effects</span>
     </div>
-    <span class="engine" id="engine-status">Looking…</span>
+    <span class="link" id="engine-status" title="Oniflow desktop app"><i></i><b>Looking…</b></span>
   </header>
 
-  <main>
+  <nav class="tabs">
+    <button class="tab active" data-tab="interpolate">Interpolate</button>
+    <button class="tab" data-tab="settings">Settings</button>
+    <span class="tab-glider"></span>
+  </nav>
+
+  <main id="tab-interpolate" class="page">
     <section class="card">
-      <h2>Selected Layers</h2>
-      <ul id="selection" class="selection"><li class="muted">Select a layer in a composition.</li></ul>
+      <div class="card-head">
+        <h2>Layers</h2>
+        <span class="count" id="layer-count">0</span>
+      </div>
+      <ul id="selection" class="selection"><li class="empty">Select one or more layers in a composition.</li></ul>
     </section>
 
     <section class="card">
-      <h2>Frame Interpolation</h2>
-      <div class="row">
-        <div>
-          <label for="frame-rate">Frame Rate</label>
+      <div class="field">
+        <label for="frame-rate">Frame rate</label>
+        <div class="inline">
           <select id="frame-rate"></select>
-        </div>
-        <div>
-          <label for="quality">Quality</label>
-          <select id="quality">
-            <option value="Fast">Fast</option>
-            <option value="Normal">Normal</option>
-            <option value="Quality">Quality</option>
-          </select>
+          <input id="custom-fps" class="hidden" type="text" value="60" inputmode="decimal" title="Custom frame rate">
         </div>
       </div>
-      <div id="custom-row" class="hidden">
-        <label for="custom-fps">Custom FPS</label>
-        <input id="custom-fps" type="text" value="60" inputmode="decimal">
+      <div class="field">
+        <label>Quality</label>
+        <div class="segmented" id="quality" data-values="Fast,Normal,Quality"></div>
       </div>
-      <button id="interpolate" class="primary" disabled>Interpolate</button>
-      <p class="hint">Protection, model and GPU settings come from the Oniflow app.</p>
+      <p class="summary" id="summary"></p>
+      <button id="interpolate" class="primary" disabled><span>Interpolate</span></button>
     </section>
 
-    <section class="card hidden" id="job">
+    <section class="card job hidden" id="job">
       <div class="job-head">
-        <span id="job-title">Working…</span>
-        <button id="cancel" class="ghost">Cancel</button>
+        <div>
+          <div class="job-title" id="job-title">Working…</div>
+          <div class="job-step" id="job-step"></div>
+        </div>
+        <div class="percent" id="job-percent">0%</div>
       </div>
       <div class="bar"><div id="bar-fill"></div></div>
-      <p id="job-detail"></p>
+      <div class="stats">
+        <div><span>Elapsed</span><b id="stat-elapsed">0:00</b></div>
+        <div><span>Remaining</span><b id="stat-remaining">—</b></div>
+        <div><span>Speed</span><b id="stat-speed">—</b></div>
+      </div>
+      <ul class="queue" id="queue"></ul>
+      <button id="cancel" class="ghost">Cancel</button>
     </section>
+
+    <p id="message" class="message hidden"></p>
   </main>
 
-  <p id="message" class="message hidden"></p>
+  <main id="tab-settings" class="page hidden">
+    <section class="card">
+      <h2>Output</h2>
+      <div class="field">
+        <label>Save results to</label>
+        <div class="segmented" id="output-mode" data-values="project:Project folder,custom:Custom folder"></div>
+      </div>
+      <div class="path-row">
+        <div class="path" id="output-path"></div>
+        <button class="ghost small" id="browse">Browse</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Engine</h2>
+      <div class="field">
+        <label>Content</label>
+        <div class="segmented" id="profile" data-values=":App default,Anime,Human"></div>
+      </div>
+      <div class="field">
+        <label>Model</label>
+        <div class="segmented" id="backend" data-values=":App default,GMFSS,RIFE"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Layers</h2>
+      <label class="toggle"><input type="checkbox" id="hide-original"><span></span>Hide the original layer</label>
+      <label class="toggle"><input type="checkbox" id="open-folder"><span></span>Open the output folder when done</label>
+    </section>
+
+    <section class="card note">
+      <p>Scene and held-frame protection, GPU limit and cache follow the Oniflow desktop app. The panel updates together with the app.</p>
+      <button class="ghost" id="open-app">Open Oniflow</button>
+    </section>
+  </main>
 
   <script src="main.js"></script>
 </body>

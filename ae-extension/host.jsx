@@ -145,8 +145,8 @@ function oni_rendersFolder() {
 
 // Put the result above the original layer with the same timing and turn the original off.
 // offset: how far before the in point the result's first frame lies (footage clips start
-// on a whole source frame).
-function oni_placeResult(layerId, file, kind, label, offset) {
+// on a whole source frame). hideOriginal: turn the original layer off.
+function oni_placeResult(layerId, file, kind, label, offset, hideOriginal) {
     var comp = oni_activeComp();
     if (!comp) return oni_json({ error: "The composition is no longer active." });
     var layer = oni_layerById(comp, layerId);
@@ -171,7 +171,7 @@ function oni_placeResult(layerId, file, kind, label, offset) {
         result.outPoint = Math.min(outPoint, result.startTime + footage.duration);
         result.name = layer.name + " [Oniflow " + label + "]";
         if (result.hasAudio) result.audioEnabled = false;
-        layer.enabled = false;
+        if (hideOriginal !== false) layer.enabled = false;
         result.selected = true;
         layer.selected = false;
         return oni_json({ name: result.name });
@@ -180,4 +180,11 @@ function oni_placeResult(layerId, file, kind, label, offset) {
     } finally {
         app.endUndoGroup();
     }
+}
+
+// Folder picker for the panel's "Save results to" setting. Empty when cancelled.
+function oni_chooseFolder(start) {
+    var folder = new Folder(start || Folder.myDocuments.fsName);
+    var picked = folder.exists ? folder.selectDlg("Save Oniflow results to") : Folder.selectDialog("Save Oniflow results to");
+    return oni_json({ folder: picked ? picked.fsName : "" });
 }

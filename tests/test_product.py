@@ -546,11 +546,15 @@ class ProductTests(unittest.TestCase):
         self.assertIn("--enable-nodejs", manifest)
         host = (source / "host.jsx").read_text(encoding="utf-8")
         panel = (source / "main.js").read_text(encoding="utf-8")
-        for name in ("oni_selection", "oni_renderLayer", "oni_placeResult"):
+        for name in ("oni_selection", "oni_renderLayer", "oni_placeResult", "oni_chooseFolder"):
             self.assertIn(name, panel)
             self.assertIn(f"function {name}(", host)
         self.assertIn("--ae-job", panel)
         self.assertIn(anime_vfi_gui.AE_LOCATION_FILE, panel)
+        # The panel follows the installed app: it copies the app's panel files after an update.
+        self.assertIn("function syncWithApp(", panel)
+        self.assertIn('"ae-extension"', panel)
+        self.assertIn("ae_panel_settings.json", panel)
         for name in ("index.html", "style.css", "logo.png"):
             self.assertTrue((source / name).is_file(), name)
         release = (ROOT / "build_release.ps1").read_text(encoding="utf-8")
@@ -601,11 +605,15 @@ class ProductTests(unittest.TestCase):
         command = anime_vfi_gui.ae_job_command({**job, "frame_rate": "3x", "quality": ""}, settings, Path("c.json"))
         self.assertEqual(command[command.index("--multiplier") + 1], "3")
         self.assertEqual(command[command.index("--scale") + 1], "0.75")
+        command = anime_vfi_gui.ae_job_command({**job, "profile": "Human", "backend": "GMFSS"}, settings, Path("c.json"))
+        self.assertEqual(command[command.index("--mode") + 1], "live-action")
+        self.assertEqual(command[command.index("--backend") + 1], "gmfss")
 
     def test_after_effects_panel_setting_and_job_entry_point(self):
         source = inspect.getsource(anime_vfi_gui)
         self.assertIn("ae_extension_enabled", anime_vfi_gui.DEFAULT_SETTINGS)
         self.assertIn("AFTER EFFECTS PANEL", source)
+        self.assertIn("Enable Oniflow panel in After Effects", source)
         self.assertIn('"--ae-job"', inspect.getsource(anime_vfi_gui.main))
 
 

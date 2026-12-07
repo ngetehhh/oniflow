@@ -8,11 +8,37 @@ const path = require("path");
 const childProcess = require("child_process");
 
 const INSTALL_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B12F8238-E924-4FE2-AC37-01F10A000001}_is1";
+const LOCATION_FILE = "oniflow-location.json";
 const MULTIPLIERS = ["2x", "4x", "6x", "8x", "10x"];
+const QUALITIES = ["Fast", "Normal", "Quality"];
 const PROGRESS_RE = /VFI_PROGRESS\s+(\d+)\s+(\d+)/;
+const DATA_FOLDER = path.join(process.env.LOCALAPPDATA || os.homedir(), "Oniflow");
+const PANEL_SETTINGS_FILE = path.join(DATA_FOLDER, "ae_panel_settings.json");
+const DEFAULT_PANEL_SETTINGS = {
+  quality: "",
+  outputMode: "project",
+  outputFolder: "",
+  profile: "",
+  backend: "",
+  hideOriginal: true,
+  openFolder: false,
+};
+const RUNNING = ["preparing", "rendering", "loading", "interpolating", "placing"];
 
 const $ = (id) => document.getElementById(id);
-const state = { engine: null, selection: null, selectionText: "", busy: false, process: null, cancelled: false };
+const state = {
+  engine: null,
+  settings: { ...DEFAULT_PANEL_SETTINGS },
+  selection: null,
+  selectionText: "",
+  busy: false,
+  process: null,
+  cancelled: false,
+  queue: [],
+  started: 0,
+  rate: 0, // source frames per second the engine gets through, measured on the running clip
+  timer: null,
+};
 
 // ---------- After Effects bridge ----------
 
@@ -41,8 +67,16 @@ const hostString = (value) => JSON.stringify(String(value));
 // ---------- Finding Oniflow ----------
 
 function extensionFolder() {
-  let folder = decodeURI(window.__adobe_cep__.getSystemPath("extension"));
-  return folder.replace(/^file:\/{2,3}/, "");
+  const folder = decodeURI(window.__adobe_cep__.getSystemPath("extension"));
+  return path.normalize(folder.replace(/^file:\/{2,3}/, ""));
+}
+
+function readJson(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    return fallback;
+  }
 }
 
 function registryInstallFolder() {
@@ -61,16 +95,18 @@ function registryInstallFolder() {
   return "";
 }
 
-function findEngine() {
-  let root = "";
-  let version = "";
+function readVersion(root) {
   try {
-    const location = JSON.parse(fs.readFileSync(path.join(extensionFolder(), "oniflow-location.json"), "utf8"));
-    root = location.root || "";
-    version = location.app_version || "";
+    return fs.readFileSync(path.join(root, "VERSION"), "utf8").trim();
   } catch (error) {
-    // The app writes this file when it installs the panel; fall back to the installer's record.
+    return "";
   }
+}
+
+function findEngine() {
+  // The app writes the location file when it installs the panel; fall back to the installer's record.
+  const location = readJson(path.join(extensionFolder(), LOCATION_FILE), {});
+  let root = location.root || "";
   if (!root || !fs.existsSync(root)) root = registryInstallFolder();
   if (!root) return null;
   const python = [path.join(root, "work", "python-runtime", "python.exe"), path.join(root, "work", "gmfss-venv", "Scripts", "python.exe")]
@@ -78,22 +114,126 @@ function findEngine() {
   const app = ["anime_vfi_gui.pyc", "anime_vfi_gui.py"].map((name) => path.join(root, name)).find((candidate) => fs.existsSync(candidate));
   if (!python || !app) return null;
   const bundledFfmpeg = path.join(root, "tools", "ffmpeg.exe");
-  if (!version) {
-    try {
-      version = fs.readFileSync(path.join(root, "VERSION"), "utf8").trim();
-    } catch (error) {
-      version = "";
-    }
+  const launcher = path.join(root, "Oniflow.exe");
+  return {
+    root,
+    python,
+    app,
+    ffmpeg: fs.existsSync(bundledFfmpeg) ? bundledFfmpeg : "ffmpeg",
+    launcher: fs.existsSync(launcher) ? launcher : "",
+    version: readVersion(root) || location.app_version || "",
+    panelVersion: location.app_version || "",
+  };
+}
+
+function copyFolder(source, target) {
+  fs.mkdirSync(target, { recursive: true });
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    const from = path.join(source, entry.name);
+    const to = path.join(target, entry.name);
+    if (entry.isDirectory()) copyFolder(from, to);
+    else fs.copyFileSync(from, to);
   }
-  return { root, python, app, ffmpeg: fs.existsSync(bundledFfmpeg) ? bundledFfmpeg : "ffmpeg", version };
+}
+
+// After Oniflow was updated, take the panel files from the app and reload, so the panel
+// matches the app even before the app itself has been opened again.
+function syncWithApp(engine) {
+  if (!engine || !engine.version || engine.version === engine.panelVersion) return false;
+  if (sessionStorage.getItem("oniflow-synced") === engine.version) return false;
+  const source = path.join(engine.root, "ae-extension");
+  const target = extensionFolder();
+  if (!fs.existsSync(path.join(source, "CSXS", "manifest.xml")) || path.resolve(source) === path.resolve(target)) return false;
+  try {
+    copyFolder(source, target);
+    fs.writeFileSync(path.join(target, LOCATION_FILE), JSON.stringify({ root: engine.root, app_version: engine.version }, null, 2));
+  } catch (error) {
+    return false; // keep running the installed copy
+  }
+  sessionStorage.setItem("oniflow-synced", engine.version);
+  window.__adobe_cep__.evalScript(`$.evalFile(new File(${hostString(path.join(target, "host.jsx"))}))`, () => location.reload());
+  return true;
 }
 
 function readAppSettings() {
+  return readJson(path.join(DATA_FOLDER, "user_settings.json"), {});
+}
+
+// ---------- Panel settings ----------
+
+function loadPanelSettings() {
+  state.settings = { ...DEFAULT_PANEL_SETTINGS, ...readJson(PANEL_SETTINGS_FILE, {}) };
+  if (!QUALITIES.includes(state.settings.quality)) {
+    const quality = readAppSettings().default_interpolation_quality;
+    state.settings.quality = QUALITIES.includes(quality) ? quality : "Normal";
+  }
+}
+
+function savePanelSettings() {
   try {
-    const file = path.join(process.env.LOCALAPPDATA || os.homedir(), "Oniflow", "user_settings.json");
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.mkdirSync(DATA_FOLDER, { recursive: true });
+    fs.writeFileSync(PANEL_SETTINGS_FILE, JSON.stringify(state.settings, null, 2));
   } catch (error) {
-    return {};
+    // The settings then only last for this session.
+  }
+}
+
+function setSetting(key, value) {
+  state.settings[key] = value;
+  savePanelSettings();
+  renderSettings();
+  renderSummary();
+}
+
+function buildSegmented(id, key) {
+  const box = $(id);
+  box.innerHTML = "";
+  for (const entry of box.dataset.values.split(",")) {
+    const [value, label] = entry.includes(":") ? entry.split(":") : [entry, entry];
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.value = value;
+    button.textContent = label;
+    button.addEventListener("click", () => setSetting(key, value));
+    box.appendChild(button);
+  }
+}
+
+function markSegmented(id, value) {
+  for (const button of $(id).children) button.classList.toggle("on", button.dataset.value === value);
+}
+
+function projectOutputFolder() {
+  const base = state.selection && state.selection.projectFolder ? state.selection.projectFolder : path.join(os.homedir(), "Documents");
+  return path.join(base, "Oniflow Renders");
+}
+
+function outputFolder() {
+  const custom = state.settings.outputMode === "custom" && state.settings.outputFolder;
+  return custom || projectOutputFolder();
+}
+
+function renderSettings() {
+  const s = state.settings;
+  markSegmented("quality", s.quality);
+  markSegmented("output-mode", s.outputMode);
+  markSegmented("profile", s.profile);
+  markSegmented("backend", s.backend);
+  $("hide-original").checked = s.hideOriginal;
+  $("open-folder").checked = s.openFolder;
+  const custom = s.outputMode === "custom";
+  $("browse").classList.toggle("hidden", !custom);
+  let text = custom && !s.outputFolder ? "Pick a folder…" : outputFolder();
+  if (!custom && !(state.selection && state.selection.projectFolder)) text += "  (until the project is saved)";
+  $("output-path").textContent = text;
+}
+
+async function browseFolder() {
+  try {
+    const picked = await evalHost(`oni_chooseFolder(${hostString(state.settings.outputFolder)})`);
+    if (picked.folder) setSetting("outputFolder", picked.folder);
+  } catch (error) {
+    setMessage(error.message, "error");
   }
 }
 
@@ -109,14 +249,30 @@ function formatFps(fps) {
   return String(Math.round(fps * 1000) / 1000);
 }
 
+function formatTime(seconds) {
+  if (!isFinite(seconds) || seconds < 0) return "—";
+  seconds = Math.round(seconds);
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = String(seconds % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+function showTab(name) {
+  for (const tab of document.querySelectorAll(".tab")) tab.classList.toggle("active", tab.dataset.tab === name);
+  document.querySelector(".tabs").classList.toggle("second", name === "settings");
+  $("tab-interpolate").classList.toggle("hidden", name !== "interpolate");
+  $("tab-settings").classList.toggle("hidden", name !== "settings");
+}
+
 function fillFrameRates() {
   const select = $("frame-rate");
   const previous = select.value;
   const compFps = state.selection && state.selection.comp ? state.selection.comp.fps : null;
   const options = [];
   if (compFps) options.push(["comp", `Match comp (${formatFps(compFps)} fps)`]);
-  for (const multiplier of MULTIPLIERS) options.push([multiplier, multiplier]);
-  options.push(["custom", "Custom"]);
+  for (const multiplier of MULTIPLIERS) options.push([multiplier, `${multiplier} frames`]);
+  options.push(["custom", "Custom fps"]);
   select.innerHTML = "";
   for (const [value, label] of options) {
     const option = document.createElement("option");
@@ -127,11 +283,16 @@ function fillFrameRates() {
   // Follow the comp until the user picks a frame rate themselves.
   const keep = state.frameRatePicked && options.some(([value]) => value === previous);
   select.value = keep ? previous : options[0][0];
-  $("custom-row").classList.toggle("hidden", select.value !== "custom");
+  $("custom-fps").classList.toggle("hidden", select.value !== "custom");
+}
+
+function usableLayers() {
+  const layers = state.selection && state.selection.layers ? state.selection.layers : [];
+  return layers.filter((layer) => layer.kind !== "unsupported");
 }
 
 function describeKind(layer) {
-  if (layer.kind === "footage") return `Video · ${formatFps(layer.fps)} fps`;
+  if (layer.kind === "footage") return `Video · ${formatFps(layer.fps)} fps · ${formatTime(layer.outPoint - layer.inPoint)}`;
   if (layer.kind === "render") return `Rendered by AE first · ${formatFps(layer.fps)} fps`;
   return "Not a video layer · skipped";
 }
@@ -140,16 +301,18 @@ function renderSelection() {
   const list = $("selection");
   list.innerHTML = "";
   const layers = state.selection && state.selection.layers ? state.selection.layers : [];
+  $("layer-count").textContent = String(usableLayers().length);
   if (!layers.length) {
     const item = document.createElement("li");
-    item.className = "muted";
-    item.textContent = state.selection && state.selection.error ? state.selection.error : "Select a layer in a composition.";
+    item.className = "empty";
+    item.textContent = state.selection && state.selection.error ? state.selection.error : "Select one or more layers in a composition.";
     list.appendChild(item);
   }
   for (const layer of layers) {
     const item = document.createElement("li");
-    const dot = document.createElement("span");
-    dot.className = `dot ${layer.kind === "unsupported" ? "skip" : layer.kind}`;
+    const badge = document.createElement("span");
+    badge.className = `badge ${layer.kind}`;
+    badge.textContent = layer.kind === "footage" ? "VID" : layer.kind === "render" ? "AE" : "—";
     const text = document.createElement("div");
     text.className = "text";
     const name = document.createElement("div");
@@ -160,16 +323,29 @@ function renderSelection() {
     kind.className = layer.kind === "unsupported" ? "kind skip" : "kind";
     kind.textContent = describeKind(layer);
     text.append(name, kind);
-    item.append(dot, text);
+    item.append(badge, text);
     list.appendChild(item);
   }
   fillFrameRates();
-  updateButton();
+  renderSettings();
+  renderSummary();
 }
 
-function updateButton() {
-  const usable = state.selection && state.selection.layers ? state.selection.layers.some((layer) => layer.kind !== "unsupported") : false;
-  $("interpolate").disabled = state.busy || !state.engine || !usable;
+function targetText() {
+  const mode = $("frame-rate").value;
+  if (mode === "comp") return state.selection && state.selection.comp ? `${formatFps(state.selection.comp.fps)} fps` : "";
+  if (mode === "custom") return `${$("custom-fps").value} fps`;
+  return `${mode} frames`;
+}
+
+function renderSummary() {
+  const count = usableLayers().length;
+  const s = state.settings;
+  const app = readAppSettings();
+  const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, s.profile || app.default_profile || "Anime", s.backend || app.default_backend || "GMFSS", s.quality];
+  $("summary").textContent = count ? parts.join(" · ") : "";
+  $("interpolate").querySelector("span").textContent = count > 1 ? `Interpolate ${count} layers` : "Interpolate";
+  $("interpolate").disabled = state.busy || !state.engine || !count;
 }
 
 async function refreshSelection() {
@@ -187,11 +363,98 @@ async function refreshSelection() {
   renderSelection();
 }
 
-function showJob(title, detail, fraction) {
-  $("job").classList.remove("hidden");
-  $("job-title").textContent = title;
-  $("job-detail").textContent = detail || "";
-  if (fraction !== undefined) $("bar-fill").style.width = `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+// ---------- Progress ----------
+
+const STATUS_TEXT = {
+  waiting: "Waiting",
+  preparing: "Reading",
+  rendering: "AE render",
+  loading: "Loading model",
+  placing: "Adding",
+  done: "Done",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+const STATUS_ICON = { waiting: "○", done: "✓", failed: "✕", cancelled: "–" };
+
+function itemFraction(item) {
+  if (item.status === "done" || item.status === "failed") return 1;
+  if (item.status === "cancelled") return 0;
+  return item.total ? item.frames / item.total : 0;
+}
+
+function remainingSeconds(active) {
+  if (!state.rate) return NaN;
+  return state.queue.reduce((sum, item) => {
+    if (item.status === "waiting") return sum + item.expected / state.rate;
+    if (item === active) return sum + Math.max(0, (item.total || item.expected) - item.frames) / state.rate;
+    return sum;
+  }, 0);
+}
+
+function renderJob() {
+  const queue = state.queue;
+  const active = queue.find((item) => RUNNING.includes(item.status));
+  // Weight each clip by its source frames so long clips count for more.
+  const weights = queue.map((item) => item.total || item.expected || 1);
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+  const done = queue.reduce((sum, item, index) => sum + weights[index] * itemFraction(item), 0);
+  const fraction = done / totalWeight;
+  $("job-percent").textContent = `${Math.floor(fraction * 100)}%`;
+  $("bar-fill").style.width = `${(fraction * 100).toFixed(1)}%`;
+  if (state.busy) {
+    $("job-title").textContent = queue.length > 1 && active ? `Layer ${queue.indexOf(active) + 1} of ${queue.length}` : "Interpolating";
+    $("job-step").textContent = active ? active.detail : "";
+    const remaining = remainingSeconds(active);
+    $("stat-remaining").textContent = isFinite(remaining) ? `~${formatTime(remaining)}` : "Estimating…";
+  } else {
+    $("job-title").textContent = state.cancelled ? "Cancelled" : "Finished";
+    $("job-step").textContent = `${queue.filter((item) => item.status === "done").length} of ${queue.length} done`;
+    $("stat-remaining").textContent = "0:00";
+  }
+  $("stat-elapsed").textContent = formatTime((Date.now() - state.started) / 1000);
+  $("stat-speed").textContent = state.rate ? `${state.rate.toFixed(1)} fps` : "—";
+  $("cancel").classList.toggle("hidden", !state.busy);
+  renderQueue();
+}
+
+function renderQueue() {
+  const list = $("queue");
+  list.innerHTML = "";
+  for (const item of state.queue) {
+    const li = document.createElement("li");
+    const running = RUNNING.includes(item.status);
+    li.className = running ? "active" : item.status;
+    const row = document.createElement("div");
+    row.className = "row";
+    const icon = document.createElement("span");
+    icon.className = "icon";
+    icon.textContent = STATUS_ICON[item.status] || "●";
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = item.layer.name;
+    name.title = item.error || item.layer.name;
+    const status = document.createElement("span");
+    status.className = "state";
+    status.textContent = item.status === "interpolating" ? `${item.frames}/${item.total}` : STATUS_TEXT[item.status];
+    row.append(icon, name, status);
+    li.appendChild(row);
+    if (running) {
+      const mini = document.createElement("div");
+      mini.className = "mini";
+      const fill = document.createElement("div");
+      fill.style.width = `${(itemFraction(item) * 100).toFixed(1)}%`;
+      mini.appendChild(fill);
+      li.appendChild(mini);
+    }
+    list.appendChild(li);
+  }
+}
+
+function setItem(item, status, detail) {
+  item.status = status;
+  if (detail !== undefined) item.detail = detail;
+  renderJob();
 }
 
 // ---------- Jobs ----------
@@ -256,16 +519,10 @@ function uniquePath(folder, stem, extension) {
   return candidate;
 }
 
-function outputFolder() {
-  const base = state.selection.projectFolder || path.join(os.homedir(), "Documents");
-  const folder = path.join(base, "Oniflow Renders");
-  fs.mkdirSync(folder, { recursive: true });
-  return folder;
-}
-
-async function prepareInput(layer, workFolder, step) {
+async function prepareInput(item, workFolder) {
+  const layer = item.layer;
   if (layer.kind === "footage") {
-    showJob(step, `Reading ${layer.name}…`, 0);
+    setItem(item, "preparing", `Reading ${layer.name}…`);
     const clip = path.join(workFolder, "source.mkv");
     // Start on the source frame After Effects shows at the in point (it rounds down), and
     // shift the result by the remainder so every in-between lands at its true time.
@@ -284,36 +541,48 @@ async function prepareInput(layer, workFolder, step) {
     ]);
     return { file: clip, offset };
   }
-  showJob(step, `After Effects is rendering ${layer.name}…`, 0);
+  setItem(item, "rendering", `After Effects is rendering ${layer.name}…`);
   // Let the panel repaint before After Effects blocks while it renders.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await new Promise((resolve) => setTimeout(resolve, 80));
   const rendered = await evalHost(`oni_renderLayer(${layer.id}, ${hostString(path.join(workFolder, "render"))})`);
   return { file: rendered.file, offset: 0 };
 }
 
-async function interpolateLayer(layer, step) {
-  const target = frameRateChoice(layer);
+async function interpolateLayer(item, folder) {
+  const { layer, target } = item;
   const workFolder = fs.mkdtempSync(path.join(os.tmpdir(), "oniflow-ae-"));
   try {
-    const { file: input, offset } = await prepareInput(layer, workFolder, step);
+    const { file: input, offset } = await prepareInput(item, workFolder);
     if (state.cancelled) throw new Error("Cancelled.");
     const safeName = layer.name.replace(/\.[a-z0-9]{2,4}$/i, "").replace(/[\\/:*?"<>|]+/g, "_").trim() || "layer";
-    const output = uniquePath(outputFolder(), `${safeName}_oniflow-${target.label}`, ".mov");
+    const output = uniquePath(folder, `${safeName}_oniflow-${target.label}`, ".mov");
     const job = path.join(workFolder, "job.json");
-    fs.writeFileSync(job, JSON.stringify({ input, output, frame_rate: target.choice, quality: $("quality").value }));
-    showJob(step, `Interpolating ${layer.name} to ${target.choice}…`, 0);
+    fs.writeFileSync(job, JSON.stringify({
+      input,
+      output,
+      frame_rate: target.choice,
+      quality: state.settings.quality,
+      profile: state.settings.profile,
+      backend: state.settings.backend,
+    }));
+    setItem(item, "loading", `Starting the Oniflow engine for ${layer.name}…`);
+    let started = 0;
     await run(state.engine.python, [state.engine.app, "--ae-job", job], (line) => {
       const match = line.match(PROGRESS_RE);
-      if (match) {
-        const current = Number(match[1]);
-        const total = Math.max(Number(match[2]), 1);
-        showJob(step, `Interpolating ${layer.name} to ${target.choice}… ${current}/${total}`, current / total);
-      }
+      if (!match) return;
+      const now = Date.now();
+      item.frames = Number(match[1]);
+      item.total = Math.max(Number(match[2]), 1);
+      // Measure speed from the first progress line, so loading the model doesn't count.
+      if (!started) started = now - 1;
+      else if (item.frames > 1) state.rate = item.frames / ((now - started) / 1000);
+      setItem(item, "interpolating", `${layer.name} → ${target.choice}`);
     });
     if (!fs.existsSync(output)) throw new Error("Oniflow finished but the output file is missing.");
-    showJob(step, "Adding the result to the composition…", 1);
-    await evalHost(`oni_placeResult(${layer.id}, ${hostString(output)}, ${hostString(layer.kind)}, ${hostString(target.label)}, ${offset})`);
-    return output;
+    setItem(item, "placing", "Adding the result to the composition…");
+    const hide = state.settings.hideOriginal ? "true" : "false";
+    await evalHost(`oni_placeResult(${layer.id}, ${hostString(output)}, ${hostString(layer.kind)}, ${hostString(target.label)}, ${offset}, ${hide})`);
+    setItem(item, "done");
   } finally {
     fs.rmSync(workFolder, { recursive: true, force: true });
   }
@@ -322,30 +591,75 @@ async function interpolateLayer(layer, step) {
 async function interpolate() {
   if (state.busy) return;
   await refreshSelection();
-  const layers = (state.selection.layers || []).filter((layer) => layer.kind !== "unsupported");
+  const layers = usableLayers();
   if (!layers.length) return;
+  setMessage("");
+  if (state.settings.outputMode === "custom" && !state.settings.outputFolder) {
+    setMessage("Pick a folder for the results in Settings, or save them in the project folder.", "error");
+    return;
+  }
+  let queue;
+  try {
+    queue = layers.map((layer) => {
+      const target = frameRateChoice(layer);
+      // The engine reports progress in source frames (plus the extra frame past the out point).
+      const expected = Math.max(1, Math.round((layer.outPoint - layer.inPoint) * layer.fps) + 1);
+      return { layer, target, expected, frames: 0, total: 0, status: "waiting", detail: "" };
+    });
+  } catch (error) {
+    setMessage(error.message, "error");
+    return;
+  }
+  const folder = outputFolder();
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+  } catch (error) {
+    setMessage(`The output folder could not be created:\n${folder}`, "error");
+    return;
+  }
+  state.queue = queue;
   state.busy = true;
   state.cancelled = false;
-  updateButton();
-  setMessage("");
+  state.rate = 0;
+  state.started = Date.now();
   $("cancel").disabled = false;
-  const done = [];
-  try {
-    for (let index = 0; index < layers.length; index += 1) {
-      const step = layers.length > 1 ? `Layer ${index + 1} of ${layers.length}` : "Working";
-      done.push(await interpolateLayer(layers[index], step));
+  $("job").classList.remove("hidden");
+  renderSummary();
+  renderJob();
+  state.timer = setInterval(renderJob, 1000);
+  const failures = [];
+  // One clip at a time: the clips share the GPU, so running them side by side is not faster.
+  for (const item of queue) {
+    if (state.cancelled) {
+      item.status = "cancelled";
+      continue;
     }
-    setMessage(`Done. ${done.length} layer${done.length > 1 ? "s" : ""} added above the original${done.length > 1 ? "s" : ""}, which ${done.length > 1 ? "are" : "is"} now hidden.\nSaved in ${path.dirname(done[0])}`, "ok");
-  } catch (error) {
-    setMessage(error.message, state.cancelled ? "" : "error");
-  } finally {
-    state.busy = false;
-    $("job").classList.add("hidden");
-    $("bar-fill").style.width = "0";
-    state.selectionText = "";
-    await refreshSelection();
-    updateButton();
+    try {
+      await interpolateLayer(item, folder);
+    } catch (error) {
+      item.error = error.message;
+      item.status = state.cancelled ? "cancelled" : "failed";
+      if (!state.cancelled) failures.push(`${item.layer.name}: ${error.message}`);
+    }
   }
+  clearInterval(state.timer);
+  state.busy = false;
+  renderJob();
+  const done = queue.filter((item) => item.status === "done").length;
+  const elapsed = formatTime((Date.now() - state.started) / 1000);
+  if (done) {
+    const hidden = state.settings.hideOriginal ? " The originals are hidden." : "";
+    const problems = failures.length ? `\n\n${failures.join("\n")}` : "";
+    setMessage(`${done} layer${done > 1 ? "s" : ""} interpolated in ${elapsed}.${hidden}\nSaved in ${folder}${problems}`, failures.length ? "error" : "ok");
+    if (state.settings.openFolder) childProcess.spawn("explorer", [folder], { detached: true }).unref();
+  } else if (state.cancelled) {
+    setMessage("Cancelled.");
+  } else {
+    setMessage(failures.join("\n\n"), "error");
+  }
+  state.selectionText = "";
+  await refreshSelection();
+  renderSummary();
 }
 
 function cancel() {
@@ -356,27 +670,47 @@ function cancel() {
   }
 }
 
+function openApp() {
+  if (!state.engine || !state.engine.launcher) return;
+  childProcess.spawn(state.engine.launcher, [], { cwd: state.engine.root, detached: true, stdio: "ignore" }).unref();
+}
+
 // ---------- Start ----------
 
 function start() {
   state.engine = findEngine();
+  if (syncWithApp(state.engine)) return;
   const status = $("engine-status");
   if (state.engine) {
-    status.textContent = state.engine.version ? `v${state.engine.version}` : "Ready";
+    status.querySelector("b").textContent = state.engine.version ? `Oniflow ${state.engine.version}` : "Connected";
+    status.title = `Connected to the Oniflow app in ${state.engine.root}`;
   } else {
-    status.textContent = "Not found";
+    status.querySelector("b").textContent = "Not connected";
     status.classList.add("bad");
-    setMessage("Install Oniflow, then open Settings > Application > After Effects Panel > Install Panel.", "error");
+    setMessage("Oniflow was not found. Install Oniflow, then turn on Settings > Application > After Effects Panel.", "error");
   }
-  const quality = readAppSettings().default_interpolation_quality;
-  $("quality").value = ["Fast", "Normal", "Quality"].includes(quality) ? quality : "Normal";
+  $("open-app").classList.toggle("hidden", !(state.engine && state.engine.launcher));
+  loadPanelSettings();
+  buildSegmented("quality", "quality");
+  buildSegmented("output-mode", "outputMode");
+  buildSegmented("profile", "profile");
+  buildSegmented("backend", "backend");
+  for (const tab of document.querySelectorAll(".tab")) tab.addEventListener("click", () => showTab(tab.dataset.tab));
   $("frame-rate").addEventListener("change", () => {
     state.frameRatePicked = true;
-    $("custom-row").classList.toggle("hidden", $("frame-rate").value !== "custom");
+    $("custom-fps").classList.toggle("hidden", $("frame-rate").value !== "custom");
+    renderSummary();
   });
+  $("custom-fps").addEventListener("input", renderSummary);
+  $("hide-original").addEventListener("change", (event) => setSetting("hideOriginal", event.target.checked));
+  $("open-folder").addEventListener("change", (event) => setSetting("openFolder", event.target.checked));
+  $("browse").addEventListener("click", browseFolder);
+  $("open-app").addEventListener("click", openApp);
   $("interpolate").addEventListener("click", interpolate);
   $("cancel").addEventListener("click", cancel);
   fillFrameRates();
+  renderSettings();
+  renderSummary();
   refreshSelection();
   setInterval(refreshSelection, 1500);
 }
