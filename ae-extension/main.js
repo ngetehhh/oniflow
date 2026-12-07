@@ -22,8 +22,6 @@ const DEFAULT_PANEL_SETTINGS = {
   quality: "",
   outputMode: "project",
   outputFolder: "",
-  profile: "",
-  backend: "",
   hideOriginal: true,
   openFolder: false,
 };
@@ -221,8 +219,6 @@ function renderSettings() {
   const s = state.settings;
   markSegmented("quality", s.quality);
   markSegmented("output-mode", s.outputMode);
-  markSegmented("profile", s.profile);
-  markSegmented("backend", s.backend);
   $("hide-original").checked = s.hideOriginal;
   $("open-folder").checked = s.openFolder;
   const custom = s.outputMode === "custom";
@@ -349,9 +345,7 @@ function targetText() {
 
 function renderSummary() {
   const count = usableLayers().length;
-  const s = state.settings;
-  const app = readAppSettings();
-  const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, s.profile || app.default_profile || "Anime", s.backend || app.default_backend || "GMFSS", s.quality];
+  const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, state.settings.quality];
   $("interpolate").title = count ? parts.join(" · ") : "";
   $("controls").classList.toggle("hidden", state.busy);
   $("interpolate").querySelector("span").textContent = count > 1 ? `Interpolate ${count} layers` : "Interpolate";
@@ -563,8 +557,6 @@ async function interpolateLayer(item, folder) {
       output,
       frame_rate: target.choice,
       quality: state.settings.quality,
-      profile: state.settings.profile,
-      backend: state.settings.backend,
     }));
     setItem(item, "loading", `Starting the Oniflow engine for ${layer.name}…`);
     let started = 0;
@@ -712,8 +704,6 @@ function start() {
   loadPanelSettings();
   buildSegmented("quality", "quality");
   buildSegmented("output-mode", "outputMode");
-  buildSegmented("profile", "profile");
-  buildSegmented("backend", "backend");
   $("settings-toggle").addEventListener("click", () => showTab($("tab-settings").classList.contains("hidden") ? "settings" : "interpolate"));
   $("frame-rate").addEventListener("change", () => {
     $("custom-fps").classList.toggle("hidden", $("frame-rate").value !== "custom");

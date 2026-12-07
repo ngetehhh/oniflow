@@ -605,7 +605,8 @@ class ProductTests(unittest.TestCase):
         command = anime_vfi_gui.ae_job_command({**job, "frame_rate": "3x", "quality": ""}, settings, Path("c.json"))
         self.assertEqual(command[command.index("--multiplier") + 1], "3")
         self.assertEqual(command[command.index("--scale") + 1], "0.75")
-        command = anime_vfi_gui.ae_job_command({**job, "profile": "Human", "backend": "GMFSS"}, settings, Path("c.json"))
+        settings["default_profile"] = "Human"
+        command = anime_vfi_gui.ae_job_command(job, settings, Path("c.json"))
         self.assertEqual(command[command.index("--mode") + 1], "live-action")
         self.assertEqual(command[command.index("--backend") + 1], "gmfss")
 

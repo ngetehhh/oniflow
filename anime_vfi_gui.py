@@ -601,14 +601,11 @@ def remove_ae_extension() -> None:
 def ae_job_command(job: dict[str, object], settings: dict[str, object], runtime_config: Path) -> list[str]:
     config = json.loads(BASE_CONFIG_PATH.read_text(encoding="utf-8"))
     backends = available_backends(config)
-    # The panel may pick its own model and profile; otherwise the app's defaults apply.
-    model = job.get("backend") or settings["default_backend"]
-    backend = next((item for item in backends if backend_label(item) == model), backends[0])
-    profile = job.get("profile") or settings["default_profile"]
+    backend = next((item for item in backends if backend_label(item) == settings["default_backend"]), backends[0])
     return [
         str(pipeline_python()), str(pipeline_script()), "run", str(job["input"]), str(job["output"]),
         "--backend", backend,
-        "--mode", "anime" if profile == "Anime" else "live-action",
+        "--mode", "anime" if settings["default_profile"] == "Anime" else "live-action",
         *frame_rate_arguments(str(job["frame_rate"])),
         "--scale", QUALITY_SCALES[str(job.get("quality") or settings["default_interpolation_quality"])],
         "--config", str(runtime_config),
