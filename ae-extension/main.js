@@ -25,6 +25,14 @@ const DEFAULT_PANEL_SETTINGS = {
   outputMode: "project",
   outputFolder: "",
   hideOriginal: true,
+  // Panel background.
+  bgMode: "color", // color | image | video
+  bgColor: "#080c17",
+  bgImage: "",
+  bgVideo: "",
+  bgEffect: "blur", // none | blur | glass (for image and video)
+  bgAmount: 40,
+  bgDim: 35,
   openFolder: false,
 };
 const RUNNING = ["preparing", "rendering", "loading", "interpolating", "placing"];
@@ -42,6 +50,7 @@ const state = {
   started: 0,
   rate: 0, // source frames per second the engine gets through, measured on the running clip
   timer: null,
+  bgSource: "", // the background file now shown, so sliders do not reload it
 };
 
 // ---------- After Effects bridge ----------
@@ -279,8 +288,195 @@ function outputFolder() {
   return custom || projectOutputFolder();
 }
 
+// ---------- Background ----------
+
+// Colour presets are textured: soft light glows of an accent, a light pattern and film grain,
+// so the panel never sits on a flat colour. A custom colour gets the "aurora" look in its own tint.
+const BG_COLORS = [
+  ["#080c17", "Oniflow", "aurora", "#6d5dfc"],
+  ["#0b0b0f", "Midnight", "dots", "#64748b"],
+  ["#1b1d22", "Graphite", "silk", "#94a3b8"],
+  ["#17123a", "Indigo", "mesh", "#8b5cf6"],
+  ["#062a3a", "Ocean", "aurora", "#22d3ee"],
+  ["#0c2418", "Forest", "mesh", "#34d399"],
+  ["#2a0d1c", "Wine", "silk", "#f43f5e"],
+  ["#2b1a07", "Amber", "aurora", "#f59e0b"],
+];
+
+const GRAIN = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")";
+
+function rgba(hex, alpha) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+// A brighter version of a dark custom colour, used as its glow.
+function accentOf(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const lift = (shift) => Math.min(255, Math.round(((n >> shift) & 255) * 2.6 + 40));
+  return "#" + [16, 8, 0].map((shift) => lift(shift).toString(16).padStart(2, "0")).join("");
+}
+
+function textureFor(color) {
+  const preset = BG_COLORS.find(([value]) => value === color);
+  const [, , style, accent] = preset || [color, "", "aurora", accentOf(color)];
+  const layers = [GRAIN];
+  if (style === "aurora") {
+    layers.push(`radial-gradient(80% 55% at 0% 0%, ${rgba(accent, 0.30)}, transparent 70%)`,
+                `radial-gradient(70% 50% at 100% 100%, ${rgba(accent, 0.18)}, transparent 70%)`);
+  } else if (style === "mesh") {
+    layers.push(`radial-gradient(60% 45% at 15% 10%, ${rgba(accent, 0.28)}, transparent 70%)`,
+                `radial-gradient(55% 40% at 90% 35%, ${rgba(accent, 0.16)}, transparent 70%)`,
+                `radial-gradient(70% 45% at 30% 100%, ${rgba(accent, 0.20)}, transparent 70%)`);
+  } else if (style === "silk") {
+    layers.push(`repeating-linear-gradient(135deg, ${rgba(accent, 0.035)} 0 2px, transparent 2px 9px)`,
+                `linear-gradient(160deg, ${rgba(accent, 0.22)}, transparent 55%)`);
+  } else if (style === "dots") {
+    layers.push(`radial-gradient(${rgba(accent, 0.22)} 1px, transparent 1.4px) 0 0 / 14px 14px`,
+                `radial-gradient(90% 60% at 50% 0%, ${rgba(accent, 0.16)}, transparent 70%)`);
+  }
+  return layers.join(", ") + `, ${color}`;
+}
+
+function fileUrl(file) {
+  const parts = file.replace(/\\/g, "/").split("/");
+  return "file:///" + [parts[0], ...parts.slice(1).map(encodeURIComponent)].join("/");
+}
+
+function backgroundFile() {
+  const s = state.settings;
+  const file = s.bgMode === "image" ? s.bgImage : s.bgMode === "video" ? s.bgVideo : "";
+  return file && fs.existsSync(file) ? file : "";
+}
+
+function applyBackground() {
+  const s = state.settings;
+  const root = document.documentElement;
+  const media = $("backdrop-media");
+  const file = backgroundFile();
+  const source = file ? `${s.bgMode}:${file}` : "";
+  // Rebuild the picture/video only when the file changes, not on every slider step.
+  if (source !== state.bgSource) {
+    state.bgSource = source;
+    media.innerHTML = "";
+    if (file) {
+      const element = document.createElement(s.bgMode === "video" ? "video" : "img");
+      element.src = fileUrl(file);
+      if (s.bgMode === "video") Object.assign(element, { autoplay: true, loop: true, muted: true, playsInline: true });
+      element.addEventListener("error", () => setMessage(`The background ${s.bgMode} could not be shown:\n${file}`, "error"));
+      media.appendChild(element);
+    }
+  }
+  root.style.setProperty("--bg", s.bgColor || "#080c17");
+  root.style.setProperty("--bg-texture", textureFor(s.bgColor || "#080c17"));
+  const amount = Number(s.bgAmount) || 0;
+  document.body.classList.toggle("has-media", Boolean(file));
+  document.body.classList.toggle("glass", Boolean(file) && s.bgEffect === "glass");
+  media.style.filter = file && s.bgEffect === "blur" ? `blur(${(amount * 0.4).toFixed(1)}px)` : "";
+  media.style.transform = file && s.bgEffect === "blur" && amount ? "scale(1.08)" : "";
+  // Liquid Glass: the background stays sharp; the panel's surfaces blur and bend what is behind them.
+  root.style.setProperty("--glass-blur", `${(2 + amount * 0.18).toFixed(1)}px`);
+  $("liquid-glass-map").setAttribute("scale", String(Math.round(amount * 0.6)));
+  $("backdrop-dim").style.opacity = file ? String((Number(s.bgDim) || 0) / 100) : "0";
+  pauseBackgroundVideo();
+}
+
+// A playing video costs GPU time, so it rests while Oniflow interpolates.
+function pauseBackgroundVideo() {
+  const video = document.querySelector("#backdrop-media video");
+  if (!video) return;
+  if (state.busy) video.pause();
+  else video.play().catch(() => {});
+}
+
+function buildSwatches() {
+  const box = $("bg-swatches");
+  box.innerHTML = "";
+  for (const [color, name] of BG_COLORS) {
+    const swatch = document.createElement("button");
+    swatch.type = "button";
+    swatch.className = "swatch";
+    swatch.title = name;
+    swatch.dataset.color = color;
+    swatch.style.background = textureFor(color);
+    swatch.addEventListener("click", () => setSetting("bgColor", color));
+    box.appendChild(swatch);
+  }
+  // The last swatch opens the system colour picker for any colour.
+  const custom = document.createElement("label");
+  custom.className = "swatch custom";
+  custom.title = "Custom colour";
+  const input = document.createElement("input");
+  input.type = "color";
+  input.id = "bg-custom-color";
+  input.addEventListener("input", () => {
+    state.settings.bgColor = input.value;
+    applyBackground();
+    markSwatches();
+  });
+  input.addEventListener("change", () => setSetting("bgColor", input.value));
+  custom.appendChild(input);
+  box.appendChild(custom);
+}
+
+function markSwatches() {
+  const color = (state.settings.bgColor || "").toLowerCase();
+  let preset = false;
+  for (const swatch of $("bg-swatches").querySelectorAll(".swatch[data-color]")) {
+    const on = swatch.dataset.color === color;
+    swatch.classList.toggle("on", on);
+    preset = preset || on;
+  }
+  const custom = $("bg-swatches").querySelector(".swatch.custom");
+  custom.classList.toggle("on", !preset);
+  custom.style.background = preset ? "" : textureFor(color);
+  $("bg-custom-color").value = /^#[0-9a-f]{6}$/.test(color) ? color : "#080c17";
+}
+
+function renderBackgroundSettings() {
+  const s = state.settings;
+  const media = s.bgMode !== "color";
+  markSegmented("bg-mode", s.bgMode);
+  markSegmented("bg-effect", s.bgEffect);
+  markSwatches();
+  $("bg-color-row").classList.toggle("hidden", media);
+  $("bg-media-row").classList.toggle("hidden", !media);
+  const file = s.bgMode === "image" ? s.bgImage : s.bgVideo;
+  const text = !file ? `Pick ${s.bgMode === "image" ? "an image" : "a video"}…` : fs.existsSync(file) ? file : `Not found: ${file}`;
+  $("bg-path").textContent = text;
+  $("bg-path").title = text;
+  $("bg-amount-row").classList.toggle("hidden", s.bgEffect === "none");
+  $("bg-amount-label").textContent = s.bgEffect === "glass" ? "Glass" : "Blur";
+  $("bg-amount").value = s.bgAmount;
+  $("bg-amount-value").textContent = `${s.bgAmount}%`;
+  $("bg-dim").value = s.bgDim;
+  $("bg-dim-value").textContent = `${s.bgDim}%`;
+}
+
+async function browseBackground() {
+  const kind = state.settings.bgMode === "video" ? "video" : "image";
+  try {
+    const picked = await evalHost(`oni_chooseFile(${hostString(kind)})`);
+    if (picked.file) setSetting(kind === "video" ? "bgVideo" : "bgImage", picked.file);
+  } catch (error) {
+    setMessage(error.message, "error");
+  }
+}
+
+function bindSlider(id, key) {
+  const slider = $(id);
+  slider.addEventListener("input", () => {
+    state.settings[key] = Number(slider.value);
+    applyBackground();
+    renderBackgroundSettings();
+  });
+  slider.addEventListener("change", savePanelSettings);
+}
+
 function renderSettings() {
   const s = state.settings;
+  renderBackgroundSettings();
+  applyBackground();
   markSegmented("quality", s.quality);
   markSegmented("output-mode", s.outputMode);
   $("hide-original").checked = s.hideOriginal;
@@ -412,6 +608,7 @@ function renderSummary() {
   const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, state.settings.backend || $("model").selectedOptions[0]?.textContent || "", state.settings.quality];
   $("interpolate").title = count ? parts.join(" · ") : "";
   $("controls").classList.toggle("hidden", state.busy);
+  pauseBackgroundVideo();
   $("interpolate").querySelector("span").textContent = count > 1 ? `Interpolate ${count} layers` : "Interpolate";
   $("interpolate").disabled = state.busy || !state.engine || !count;
 }
@@ -779,6 +976,12 @@ function start() {
   fillModels();
   $("model").addEventListener("change", () => pickModelFamily($("model").value));
   $("custom-fps").addEventListener("input", () => setSetting("customFps", $("custom-fps").value.trim()));
+  buildSegmented("bg-mode", "bgMode");
+  buildSegmented("bg-effect", "bgEffect");
+  buildSwatches();
+  bindSlider("bg-amount", "bgAmount");
+  bindSlider("bg-dim", "bgDim");
+  $("bg-browse").addEventListener("click", browseBackground);
   $("hide-original").addEventListener("change", (event) => setSetting("hideOriginal", event.target.checked));
   $("open-folder").addEventListener("change", (event) => setSetting("openFolder", event.target.checked));
   $("browse").addEventListener("click", browseFolder);

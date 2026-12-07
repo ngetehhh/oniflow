@@ -183,6 +183,15 @@ function oni_placeResult(layerId, file, kind, label, offset, hideOriginal) {
 }
 
 // Folder picker for the panel's "Save results to" setting. Empty when cancelled.
+// Picks a background image or video for the panel.
+function oni_chooseFile(kind) {
+    var filter = kind === "video"
+        ? "Videos:*.mp4;*.webm;*.mov;*.m4v"
+        : "Images:*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp";
+    var picked = File.openDialog(kind === "video" ? "Choose a background video" : "Choose a background image", filter, false);
+    return oni_json({ file: picked ? picked.fsName : "" });
+}
+
 function oni_chooseFolder(start) {
     var folder = new Folder(start || Folder.myDocuments.fsName);
     var picked = folder.exists ? folder.selectDlg("Save Oniflow results to") : Folder.selectDialog("Save Oniflow results to");

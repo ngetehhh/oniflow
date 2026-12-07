@@ -6,6 +6,15 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- Panel background: a colour, or a picture/video with blur or Liquid Glass. -->
+  <div id="backdrop"><div id="backdrop-media"></div><div id="backdrop-dim"></div></div>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="liquid-glass" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.012 0.018" numOctaves="2" seed="7" result="noise"/>
+      <feGaussianBlur in="noise" stdDeviation="2" result="soft"/>
+      <feDisplacementMap id="liquid-glass-map" in="SourceGraphic" in2="soft" scale="20" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </svg>
   <header>
     <img class="logo" src="logo.png" alt="">
     <strong>Oniflow</strong>
@@ -84,6 +93,30 @@
     <div class="path-row">
       <div class="path" id="output-path"></div>
       <button class="ghost" id="browse">Browse</button>
+    </div>
+
+    <h2>Background</h2>
+    <div class="segmented" id="bg-mode" data-values="color:Color,image:Image,video:Video"></div>
+    <div id="bg-color-row">
+      <div class="swatches" id="bg-swatches"></div>
+    </div>
+    <div id="bg-media-row" class="hidden">
+      <div class="path-row">
+        <div class="path" id="bg-path"></div>
+        <button class="ghost" id="bg-browse">Browse</button>
+      </div>
+      <div class="row">
+        <label>Effect</label>
+        <div class="segmented" id="bg-effect" data-values="none:None,blur:Blur,glass:Liquid Glass"></div>
+      </div>
+      <div class="row" id="bg-amount-row">
+        <label for="bg-amount" id="bg-amount-label">Strength</label>
+        <div class="slider"><input type="range" id="bg-amount" min="0" max="100" step="1"><b id="bg-amount-value"></b></div>
+      </div>
+      <div class="row">
+        <label for="bg-dim">Darken</label>
+        <div class="slider"><input type="range" id="bg-dim" min="0" max="90" step="1"><b id="bg-dim-value"></b></div>
+      </div>
     </div>
 
     <h2>Layers</h2>
