@@ -286,6 +286,23 @@ button.text:disabled { opacity: 0.4; }
 
 /* ---------- Settings ---------- */
 
+.page-head { display: flex; align-items: center; gap: 8px; margin: -2px 0 2px; }
+.page-head strong { font-size: 12px; }
+button.back {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 8px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--soft);
+  font-size: 10px;
+  font-weight: 600;
+}
+button.back:hover { color: #fff; border-color: #3b5480; }
+
 .path-row { display: flex; gap: 5px; margin-top: 5px; align-items: center; }
 .path {
   flex: 1;

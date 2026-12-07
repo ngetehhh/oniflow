@@ -704,6 +704,7 @@ function start() {
   loadPanelSettings();
   buildSegmented("quality", "quality");
   buildSegmented("output-mode", "outputMode");
+  $("settings-back").addEventListener("click", () => showTab("interpolate"));
   $("settings-toggle").addEventListener("click", () => showTab($("tab-settings").classList.contains("hidden") ? "settings" : "interpolate"));
   $("frame-rate").addEventListener("change", () => {
     $("custom-fps").classList.toggle("hidden", $("frame-rate").value !== "custom");
