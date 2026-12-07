@@ -5,6 +5,7 @@ Oniflow uses third-party components. This document is not a final license audit.
 | Component | Detected License |
 |---|---|
 | GMFSS_Fortuna | MIT |
+| Practical-RIFE (hzwer) code and RIFE 4.25 / 4.6 model weights | MIT (the README states the trained models use the same license) |
 | PyTorch | BSD-3-Clause |
 | TorchVision | BSD |
 | OpenCV Python | Apache-2.0 |

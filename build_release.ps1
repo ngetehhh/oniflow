@@ -72,7 +72,7 @@ if ($SkipLauncherBuild) {
 
 if (-not $SkipRuntimeCopy) {
     New-Item -ItemType Directory -Force (Join-Path $ReleaseRoot "work\GMFSS_Fortuna") | Out-Null
-    robocopy (Join-Path $Root "work\GMFSS_Fortuna") (Join-Path $ReleaseRoot "work\GMFSS_Fortuna") /E /XD ".git" "__pycache__" "temp" "vid_out" /XF "*.pyc" "*.pyo" | Out-Null
+    robocopy (Join-Path $Root "work\GMFSS_Fortuna") (Join-Path $ReleaseRoot "work\GMFSS_Fortuna") /E /XD ".git" "__pycache__" "temp" "vid_out" "train_log" "train_log_live" /XF "*.pyc" "*.pyo" | Out-Null
     if ($LASTEXITCODE -gt 7) { throw "Failed to copy the GMFSS backend." }
     New-Item -ItemType Directory -Force $PortableRuntime | Out-Null
     robocopy $BasePython $PortableRuntime /E /XD "__pycache__" "site-packages" "venv" /XF "*.pyc" "*.pyo" | Out-Null
@@ -170,8 +170,11 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ReleaseExtension
 Copy-Item -Recurse -Force (Join-Path $Root "ae-extension") $ReleaseExtension
 $ReleaseConfigPath = Join-Path $ReleaseRoot "config.json"
 $ReleaseConfig = Get-Content $ReleaseConfigPath -Raw | ConvertFrom-Json
-foreach ($Profile in @("gmfss_anime", "gmfss_live_action")) {
-    $ReleaseConfig.$Profile.command[0] = "{project_root}\work\python-runtime\python.exe"
+# Every engine profile (GMFSS, RIFE 4.25, RIFE 4.6) runs on the bundled runtime.
+foreach ($Profile in $ReleaseConfig.PSObject.Properties) {
+    if ($Profile.Value.PSObject.Properties.Name -contains "command") {
+        $Profile.Value.command[0] = "{project_root}\work\python-runtime\python.exe"
+    }
 }
 $ReleaseConfigJson = $ReleaseConfig | ConvertTo-Json -Depth 20
 [System.IO.File]::WriteAllText($ReleaseConfigPath, $ReleaseConfigJson, [System.Text.UTF8Encoding]::new($false))

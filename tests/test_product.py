@@ -609,6 +609,8 @@ class ProductTests(unittest.TestCase):
         command = anime_vfi_gui.ae_job_command(job, settings, Path("c.json"))
         self.assertEqual(command[command.index("--mode") + 1], "live-action")
         self.assertEqual(command[command.index("--backend") + 1], "gmfss")
+        command = anime_vfi_gui.ae_job_command({**job, "backend": "RIFE 4.25"}, settings, Path("c.json"))
+        self.assertEqual(command[command.index("--backend") + 1], "rife425")
 
     def test_after_effects_panel_setting_and_job_entry_point(self):
         source = inspect.getsource(anime_vfi_gui)

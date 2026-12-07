@@ -45,7 +45,8 @@ class VideoInfo:
 def backend_label(backend: str) -> str:
     labels = {
         "gmfss": "GMFSS",
-        "rife": "RIFE",
+        "rife425": "RIFE 4.25",
+        "rife46": "RIFE 4.6",
     }
     return labels.get(backend.lower(), backend.replace("_", " ").upper())
 

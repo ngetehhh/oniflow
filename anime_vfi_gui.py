@@ -601,7 +601,9 @@ def remove_ae_extension() -> None:
 def ae_job_command(job: dict[str, object], settings: dict[str, object], runtime_config: Path) -> list[str]:
     config = json.loads(BASE_CONFIG_PATH.read_text(encoding="utf-8"))
     backends = available_backends(config)
-    backend = next((item for item in backends if backend_label(item) == settings["default_backend"]), backends[0])
+    # The panel may pick a model; otherwise the app's default model applies.
+    model = job.get("backend") or settings["default_backend"]
+    backend = next((item for item in backends if backend_label(item) == model), backends[0])
     return [
         str(pipeline_python()), str(pipeline_script()), "run", str(job["input"]), str(job["output"]),
         "--backend", backend,
@@ -2216,7 +2218,7 @@ class AnimeVfiPro:
                     ]
                     if slow_motion_factor != "1":
                         command.extend(["--slow-motion-factor", slow_motion_factor])
-                    self.events.put(("log", f"Starting GMFSS batch interpolation for {total_files} video(s)..."))
+                    self.events.put(("log", f"Starting {backend_label(backend)} batch interpolation for {total_files} video(s)..."))
                     current_index = 0
                     queue_snapshot[0].status = "Processing"
                     self.events.put(("render", None))
@@ -2314,7 +2316,7 @@ class AnimeVfiPro:
                 ]
                 if slow_motion_factor != "1":
                     command.extend(["--slow-motion-factor", slow_motion_factor])
-                self.events.put(("log", "Starting GMFSS interpolation..."))
+                self.events.put(("log", f"Starting {backend_label(backend)} interpolation..."))
                 self.events.put(("status", f"Processing {index + 1}/{total_files}: {item.path.name}"))
                 self.process = subprocess.Popen(
                     command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

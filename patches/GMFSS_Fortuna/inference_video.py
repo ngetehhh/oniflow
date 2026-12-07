@@ -190,6 +190,7 @@ parser.add_argument('--ext', dest='ext', type=str, default='mp4', help='vid_out 
 parser.add_argument('--exp', dest='exp', type=int, default=1)
 parser.add_argument('--multi', dest='multi', type=int, default=2)
 parser.add_argument('--union', dest='union', action='store_true', help='use union model')
+parser.add_argument('--rife', dest='rife', action='store_true', help='--model is a RIFE folder (IFNet_HDv3.py + flownet.pkl)')
 parser.add_argument('--scene-threshold', dest='scene_threshold', type=float, default=0.12,
                     help='hold the previous frame at a scene cut: the difference left after motion '
                          'compensation reaches this value (values of 1 or more turn detection off)')
@@ -233,7 +234,9 @@ if torch.cuda.is_available():
     if(args.fp16):
         torch.set_default_tensor_type(torch.cuda.HalfTensor)
 
-if args.union == True:
+if args.rife:
+    from model.RIFE_infer import Model
+elif args.union == True:
     try:
         from model.GMFSS_infer_u import Model
     except:
@@ -481,7 +484,8 @@ def process_video(user_args):
             with amp_context:
                 reuse_things = model.reuse(I0, I1, args.scale)
                 scene_cut = args.scene_threshold < 1 and is_scene_cut(
-                    motion_compensated_difference(I0, I1, reuse_things[0], reuse_things[1]),
+                    model.motion_difference(I0, I1, reuse_things) if hasattr(model, 'motion_difference')
+                    else motion_compensated_difference(I0, I1, reuse_things[0], reuse_things[1]),
                     color_change(lastframe, frame),
                     args.scene_threshold,
                 )

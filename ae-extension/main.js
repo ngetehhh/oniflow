@@ -18,6 +18,7 @@ const PANEL_SETTINGS_FILE = path.join(DATA_FOLDER, "ae_panel_settings.json");
 // Every choice made in the panel is saved here and becomes the default next time.
 const DEFAULT_PANEL_SETTINGS = {
   frameRate: "comp",
+  backend: "", // "" = the app's default model
   customFps: "60",
   quality: "",
   outputMode: "project",
@@ -155,6 +156,31 @@ function syncWithApp(engine) {
   sessionStorage.setItem("oniflow-synced", engine.version);
   window.__adobe_cep__.evalScript(`$.evalFile(new File(${hostString(path.join(target, "host.jsx"))}))`, () => location.reload());
   return true;
+}
+
+const MODEL_LABELS = { gmfss: "GMFSS", rife425: "RIFE 4.25", rife46: "RIFE 4.6" };
+
+// The models this Oniflow install has: an engine profile for both anime and live action.
+function appModels(engine) {
+  const config = engine ? readJson(path.join(engine.root, "config.json"), {}) : {};
+  const ids = Object.keys(config)
+    .filter((key) => key.endsWith("_anime") && config[key.replace(/_anime$/, "_live_action")])
+    .map((key) => key.replace(/_anime$/, ""));
+  return (ids.length ? ids : ["gmfss"]).map((id) => MODEL_LABELS[id] || id.toUpperCase());
+}
+
+function fillModels() {
+  const select = $("model");
+  const models = appModels(state.engine);
+  const appDefault = readAppSettings().default_backend;
+  select.innerHTML = "";
+  for (const [value, label] of [["", `App default (${models.includes(appDefault) ? appDefault : models[0]})`], ...models.map((m) => [m, m])]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.appendChild(option);
+  }
+  select.value = models.includes(state.settings.backend) ? state.settings.backend : "";
 }
 
 function readAppSettings() {
@@ -345,7 +371,7 @@ function targetText() {
 
 function renderSummary() {
   const count = usableLayers().length;
-  const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, state.settings.quality];
+  const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, $("model").selectedOptions[0]?.textContent || "", state.settings.quality];
   $("interpolate").title = count ? parts.join(" · ") : "";
   $("controls").classList.toggle("hidden", state.busy);
   $("interpolate").querySelector("span").textContent = count > 1 ? `Interpolate ${count} layers` : "Interpolate";
@@ -557,6 +583,7 @@ async function interpolateLayer(item, folder) {
       output,
       frame_rate: target.choice,
       quality: state.settings.quality,
+      backend: state.settings.backend,
     }));
     setItem(item, "loading", `Starting the Oniflow engine for ${layer.name}…`);
     let started = 0;
@@ -711,6 +738,8 @@ function start() {
     setSetting("frameRate", $("frame-rate").value);
   });
   $("custom-fps").value = state.settings.customFps;
+  fillModels();
+  $("model").addEventListener("change", () => setSetting("backend", $("model").value));
   $("custom-fps").addEventListener("input", () => setSetting("customFps", $("custom-fps").value.trim()));
   $("hide-original").addEventListener("change", (event) => setSetting("hideOriginal", event.target.checked));
   $("open-folder").addEventListener("change", (event) => setSetting("openFolder", event.target.checked));

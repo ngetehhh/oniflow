@@ -43,6 +43,94 @@
       "--amp"
     ]
   },
+  "rife425_anime": {
+    "cwd": "work\\GMFSS_Fortuna",
+    "output_extension": "mp4",
+    "command": [
+      "{project_root}\\work\\gmfss-venv\\Scripts\\python.exe",
+      "inference_video.py",
+      "--video",
+      "{input}",
+      "--output",
+      "{output}",
+      "--model",
+      "train_log_rife425",
+      "--fps",
+      "{target_fps}",
+      "--multi",
+      "{multiplier}",
+      "--scale",
+      "{scale}",
+      "--rife",
+      "--amp"
+    ]
+  },
+  "rife425_live_action": {
+    "cwd": "work\\GMFSS_Fortuna",
+    "output_extension": "mp4",
+    "command": [
+      "{project_root}\\work\\gmfss-venv\\Scripts\\python.exe",
+      "inference_video.py",
+      "--video",
+      "{input}",
+      "--output",
+      "{output}",
+      "--model",
+      "train_log_rife425",
+      "--fps",
+      "{target_fps}",
+      "--multi",
+      "{multiplier}",
+      "--scale",
+      "{scale}",
+      "--rife",
+      "--amp"
+    ]
+  },
+  "rife46_anime": {
+    "cwd": "work\\GMFSS_Fortuna",
+    "output_extension": "mp4",
+    "command": [
+      "{project_root}\\work\\gmfss-venv\\Scripts\\python.exe",
+      "inference_video.py",
+      "--video",
+      "{input}",
+      "--output",
+      "{output}",
+      "--model",
+      "train_log_rife46",
+      "--fps",
+      "{target_fps}",
+      "--multi",
+      "{multiplier}",
+      "--scale",
+      "{scale}",
+      "--rife",
+      "--amp"
+    ]
+  },
+  "rife46_live_action": {
+    "cwd": "work\\GMFSS_Fortuna",
+    "output_extension": "mp4",
+    "command": [
+      "{project_root}\\work\\gmfss-venv\\Scripts\\python.exe",
+      "inference_video.py",
+      "--video",
+      "{input}",
+      "--output",
+      "{output}",
+      "--model",
+      "train_log_rife46",
+      "--fps",
+      "{target_fps}",
+      "--multi",
+      "{multiplier}",
+      "--scale",
+      "{scale}",
+      "--rife",
+      "--amp"
+    ]
+  },
   "encoder": {
     "codec": "av1_nvenc",
     "preset": "p6",
