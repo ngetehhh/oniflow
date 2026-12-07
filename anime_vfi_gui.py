@@ -26,6 +26,7 @@ import zipfile
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass
 from pathlib import Path
+import tkinter
 from tkinter import PhotoImage, colorchooser, filedialog, messagebox
 
 import customtkinter as ctk
@@ -769,6 +770,116 @@ def media_video_filter(width: int, height: int, effect: str, amount: int, dim: i
     return [], f"[0:v]{cover}{blur},{darken},format=rgb24"
 
 
+class DropZone(tkinter.Canvas):
+    """The drop area: a rounded panel whose border glows, with two lights running around it."""
+
+    def __init__(self, app: "AnimeVfiPro", master, height: int) -> None:
+        self.app = app
+        self.scale = ctk.ScalingTracker.get_widget_scaling(master)
+        super().__init__(master, highlightthickness=0, bd=0, bg="#090d18", cursor="hand2")
+        self.colors = {"outside": "#090d18", "panel": "#111a2e", "accent": "#2563eb", "title": "#e2e8f0",
+                       "hint": "#64748b"}
+        self.phase = 0.0
+        self.hover = False
+        self.items: list[tuple[int, int]] = []
+        self.path: list[tuple[float, float]] = []
+        self.bind("<Configure>", lambda _event: self._layout())
+        self.bind("<Enter>", lambda _event: self._set_hover(True))
+        self.bind("<Leave>", lambda _event: self._set_hover(False))
+        self.after(60, self._animate)
+
+    def set_colors(self, mapping: dict[str, str]) -> None:
+        pick = lambda color: mapping.get(color, color)
+        self.colors = {"outside": pick("#090d18"), "panel": pick("#111a2e"), "accent": pick("#38bdf8"),
+                       "title": "#e2e8f0", "hint": "#64748b"}
+        self._layout()
+
+    def _set_hover(self, hover: bool) -> None:
+        self.hover = hover
+
+    def _rounded_path(self, inset: float, radius: float) -> list[tuple[float, float, float]]:
+        """Points along a rounded rectangle, clockwise from the top-left: (x, y, share of the way
+        round). Straight sides get a point every ~20 px, each corner eight, so corners stay round."""
+        import math
+
+        width, height = self.winfo_width(), self.winfo_height()
+        left, top, right, bottom = inset, inset, width - inset, height - inset
+        radius = max(1.0, min(radius, (right - left) / 2, (bottom - top) / 2))
+        corners = [(right - radius, top + radius, -math.pi / 2), (right - radius, bottom - radius, 0.0),
+                   (left + radius, bottom - radius, math.pi / 2), (left + radius, top + radius, math.pi)]
+        starts = [(left + radius, top), (right, top + radius), (right - radius, bottom), (left, bottom - radius)]
+        ends = [(right - radius, top), (right, bottom - radius), (left + radius, bottom), (left, top + radius)]
+        points: list[tuple[float, float]] = []
+        for side in range(4):
+            (x0, y0), (x1, y1) = starts[side], ends[side]
+            steps = max(1, round(math.hypot(x1 - x0, y1 - y0) / (20 * self.scale)))
+            points += [(x0 + (x1 - x0) * k / steps, y0 + (y1 - y0) * k / steps) for k in range(steps)]
+            cx, cy, start = corners[side]
+            points += [(cx + radius * math.cos(start + math.pi / 2 * k / 8),
+                        cy + radius * math.sin(start + math.pi / 2 * k / 8)) for k in range(8)]
+        lengths = [0.0]
+        for index in range(1, len(points) + 1):
+            (xa, ya), (xb, yb) = points[index - 1], points[index % len(points)]
+            lengths.append(lengths[-1] + math.hypot(xb - xa, yb - ya))
+        total = lengths[-1] or 1.0
+        return [(x, y, lengths[index] / total) for index, (x, y) in enumerate(points)]
+
+    def _layout(self) -> None:
+        if self.winfo_width() < 20:
+            return
+        self.delete("all")
+        self.configure(bg=self.colors["outside"])
+        scale = self.scale
+        outline = self._rounded_path(0.5, 12 * scale)
+        self.create_polygon(*[value for x, y, _ in outline for value in (x, y)], fill=self.colors["panel"], outline="")
+        # The border sits a little inside, so its glow stays on the panel. All glow lines first,
+        # then the thin bright line on top, so no glow covers the line.
+        self.path = self._rounded_path(4 * scale, 10 * scale)
+        segments = [(self.path[index], self.path[(index + 1) % len(self.path)]) for index in range(len(self.path))]
+        glows = [self.create_line(a[0], a[1], b[0], b[1], width=6 * scale, capstyle="round", fill=self.colors["panel"])
+                 for a, b in segments]
+        cores = [self.create_line(a[0], a[1], b[0], b[1], width=1.4 * scale, capstyle="round", fill=self.colors["panel"])
+                 for a, b in segments]
+        self.items = list(zip(glows, cores))
+        middle = self.winfo_height() / 2
+        compact = self.winfo_height() < 90 * scale
+        self.create_text(self.winfo_width() / 2, middle - (11 if compact else 13) * scale,
+                         text="DROP VIDEO OR FOLDER HERE", fill=self.colors["title"],
+                         font=("Segoe UI", -round(18 * scale), "bold"))
+        self.create_text(self.winfo_width() / 2, middle + (14 if compact else 17) * scale,
+                         text="Supports MKV, MP4, MOV, WebM, AVI, TS", fill=self.colors["hint"],
+                         font=("Segoe UI", -round(12 * scale)))
+        self._paint()
+
+    def _paint(self) -> None:
+        import math
+
+        panel, accent = self.colors["panel"], self.colors["accent"]
+        light = mix_color(accent, "#ffffff", 0.45)
+        boost = 1.25 if self.hover else 1.0
+        for (glow, core), (_x, _y, position) in zip(self.items, self.path):
+            # Two lights on opposite sides, each a soft bump along the border.
+            spot = 0.0
+            for offset in (0.0, 0.5):
+                gap = abs((position - self.phase - offset + 0.5) % 1.0 - 0.5)
+                spot = max(spot, math.exp(-((gap / 0.07) ** 2)))
+            core_level = min(1.0, (0.45 + 0.55 * spot) * boost)
+            glow_level = min(1.0, (0.08 + 0.5 * spot) * boost)
+            core_color = mix_color(mix_color(panel, accent, core_level), light, spot * 0.6)
+            self.itemconfigure(core, fill=core_color)
+            self.itemconfigure(glow, fill=mix_color(panel, accent, glow_level))
+
+    def _animate(self) -> None:
+        if not self.winfo_exists():
+            return
+        # Rest while Oniflow interpolates or is minimised, to leave the CPU to the job.
+        busy = self.app.process is not None or self.app.root.state() == "iconic"
+        if not busy and self.items:
+            self.phase = (self.phase + (0.012 if self.hover else 0.006)) % 1.0
+            self._paint()
+        self.after(50 if not busy else 500, self._animate)
+
+
 class Backdrop:
     """The borderless window behind Oniflow's main window that shows its background."""
 
@@ -917,7 +1028,8 @@ class Backdrop:
         try:
             self.root.wm_attributes("-transparentcolor", BACKDROP_KEY if active else "")
             glass = settings.get("bg_effect") == "glass"
-            self.root.wm_attributes("-alpha", (0.8 if glass else 0.9) if media else 1.0)
+            # Slightly see-through panels let a picture, video or texture show behind them too.
+            self.root.wm_attributes("-alpha", (0.8 if glass else 0.9) if media else 0.9 if active else 1.0)
         except Exception:
             pass
 
@@ -1422,6 +1534,9 @@ class AnimeVfiPro:
             # The main window's own background turns see-through to show the backdrop window.
             mapping = {**mapping, "#090d18": BACKDROP_KEY}
         apply_theme_tree(widget, mapping)
+        drop = getattr(self, "drop", None)
+        if isinstance(drop, DropZone) and widget.winfo_toplevel() is self.root:
+            drop.set_colors(mapping)
 
     def _apply_appearance(self, *windows: object) -> None:
         """Recolour the open windows and redraw the background after an Appearance change."""
@@ -1560,28 +1675,16 @@ class AnimeVfiPro:
         body.grid_rowconfigure(2, weight=1, minsize=95 if self.compact_layout else 105)
 
         drop_height = 72 if self.compact_layout else 92
-        self.drop = ctk.CTkFrame(
-            body, fg_color="#111a2e", border_color="#2563eb", border_width=1, height=drop_height
-        )
-        self.drop.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 14))
-        self.drop.grid_propagate(False)
-        drop_label = ctk.CTkLabel(
-            self.drop,
-            text="DROP VIDEO OR FOLDER HERE",
-            font=("Segoe UI", 18, "bold"),
-            text_color="#e2e8f0",
-        )
-        drop_label.pack(pady=(7 if self.compact_layout else 14, 2))
-        ctk.CTkLabel(
-            self.drop,
-            text="Supports MKV, MP4, MOV, WebM, AVI, TS",
-            font=("Segoe UI", 12),
-            text_color="#64748b",
-        ).pack()
-        for widget in (self.drop, drop_label):
-            widget.bind("<Button-1>", lambda _event: self.choose_files())
-            widget.drop_target_register(DND_FILES)
-            widget.dnd_bind("<<Drop>>", self.handle_drop)
+        # Same box as before (CustomTkinter sizes it); the glowing drop area fills it.
+        drop_box = ctk.CTkFrame(body, fg_color="#090d18", corner_radius=0, height=drop_height)
+        drop_box.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 14))
+        drop_box.grid_propagate(False)
+        drop_box.pack_propagate(False)
+        self.drop = DropZone(self, drop_box, drop_height)
+        self.drop.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self.drop.bind("<Button-1>", lambda _event: self.choose_files())
+        self.drop.drop_target_register(DND_FILES)
+        self.drop.dnd_bind("<<Drop>>", self.handle_drop)
 
         self.log_panel = ctk.CTkFrame(
             body, fg_color="#0e1525", corner_radius=12, border_width=1, border_color="#18243a"
@@ -3115,7 +3218,7 @@ class AnimeVfiPro:
         custom._oniflow_theme_base = {}  # type: ignore[attr-defined]
         segmented(
             row(color_box, "Texture"),
-            {"none": "None", "grunge": "Grunge", "contour": "Contour", "crystal": "Crystal"},
+            {"none": "Plain", "grunge": "Grunge", "contour": "Contour", "crystal": "Crystal"},
             "bg_texture",
         ).pack(side="left", fill="x", expand=True)
 
