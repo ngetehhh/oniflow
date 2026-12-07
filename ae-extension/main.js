@@ -30,6 +30,7 @@ const DEFAULT_PANEL_SETTINGS = {
   bgColor: "#080c17",
   bgImage: "",
   bgVideo: "",
+  bgTexture: "none", // none | grunge | contour | crystal (for a colour)
   bgEffect: "blur", // none | blur | glass (for image and video)
   bgAmount: 40,
   bgDim: 35,
@@ -381,6 +382,197 @@ function swatchBackground(color) {
   return `radial-gradient(circle at 30% 25%, ${rgba(preset ? preset[2] : bright(color, 0.62), 0.55)}, ${color} 70%)`;
 }
 
+// Textures over a colour theme, drawn in the theme's own colours: Grunge (mottled, like suede or
+// stone), Contour (map lines) and Crystal (snowflake line art). They show at the edges and
+// corners and fade out towards the middle, so they never sit behind the controls.
+const TEXTURE_NAMES = ["none", "grunge", "contour", "crystal"];
+
+function seededRandom(seed) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Smooth noise in 0..1: random grids of several sizes, scaled up and averaged.
+function fractalNoise(width, height, cells, seed) {
+  const random = seededRandom(seed);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  let weight = 1, total = 0;
+  for (const cell of cells) {
+    const w = Math.ceil(width / cell) + 2, h = Math.ceil(height / cell) + 2;
+    const small = document.createElement("canvas");
+    small.width = w;
+    small.height = h;
+    const pixels = small.getContext("2d").createImageData(w, h);
+    for (let i = 0; i < w * h; i++) {
+      const v = random() * 255;
+      pixels.data[i * 4] = pixels.data[i * 4 + 1] = pixels.data[i * 4 + 2] = v;
+      pixels.data[i * 4 + 3] = 255;
+    }
+    small.getContext("2d").putImageData(pixels, 0, 0);
+    ctx.globalAlpha = weight / (total + weight);
+    ctx.drawImage(small, -cell, -cell, w * cell, h * cell);
+    total += weight;
+    weight *= 0.55;
+  }
+  const data = ctx.getImageData(0, 0, width, height).data;
+  const out = new Float32Array(width * height);
+  let low = 1, high = 0;
+  for (let i = 0; i < out.length; i++) {
+    out[i] = data[i * 4] / 255;
+    low = Math.min(low, out[i]);
+    high = Math.max(high, out[i]);
+  }
+  for (let i = 0; i < out.length; i++) out[i] = (out[i] - low) / Math.max(1e-6, high - low);
+  return out;
+}
+
+function drawGrunge(ctx, width, height, glow) {
+  const noise = fractalNoise(width, height, [110, 48, 18, 6, 2], 11);
+  const image = ctx.createImageData(width, height);
+  const [r, g, b] = rgb(glow);
+  for (let i = 0; i < noise.length; i++) {
+    const d = noise[i] - 0.5;
+    const o = i * 4;
+    if (d < 0) {
+      image.data[o + 3] = Math.min(1, -d * 1.8) * 0.55 * 255; // dark blotches
+    } else {
+      image.data[o] = r; image.data[o + 1] = g; image.data[o + 2] = b;
+      image.data[o + 3] = Math.min(1, d * 1.8) * 0.12 * 255; // lighter patches in the theme colour
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+function drawContour(ctx, width, height, glow) {
+  const field = fractalNoise(width, height, [300, 150, 80], 23);
+  const image = ctx.createImageData(width, height);
+  const [r, g, b] = rgb(glow);
+  const levels = 13;
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const i = y * width + x;
+      const f = field[i] * levels;
+      const gx = (field[i + 1] - field[i - 1]) * 0.5 * levels;
+      const gy = (field[i + width] - field[i - width]) * 0.5 * levels;
+      const slope = Math.hypot(gx, gy);
+      if (slope < 0.03) continue; // flat spots would draw blobs instead of lines
+      const pixels = Math.abs(f - Math.round(f)) / slope; // distance to the nearest line, in pixels
+      const line = Math.max(0, 1 - pixels / 0.9);
+      if (!line) continue;
+      const strong = Math.round(f) % 4 === 0 ? 0.75 : 0.4;
+      const o = i * 4;
+      image.data[o] = r; image.data[o + 1] = g; image.data[o + 2] = b;
+      image.data[o + 3] = line * strong * 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+function drawSnowflake(ctx, size, random) {
+  const branchAt = [0.38, 0.6, 0.8];
+  for (let arm = 0; arm < 6; arm++) {
+    ctx.save();
+    ctx.rotate((arm * Math.PI) / 3);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -size);
+    branchAt.forEach((t, k) => {
+      const length = size * (0.34 - k * 0.08);
+      for (const side of [-1, 1]) {
+        ctx.moveTo(0, -size * t);
+        ctx.lineTo(side * length * Math.sin(Math.PI / 3), -size * t - length * Math.cos(Math.PI / 3));
+      }
+    });
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, -size - size * 0.07, size * 0.07, 0, Math.PI * 2);
+    if (random() < 0.5) ctx.arc(size * 0.2, -size * 0.52, size * 0.04, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawCrystal(ctx, width, height, glow) {
+  const random = seededRandom(37);
+  const count = Math.round((width * height) / 26000) + 6;
+  ctx.lineCap = "round";
+  for (let n = 0; n < count; n++) {
+    // Mostly near the edges, where the texture shows.
+    let x, y;
+    do {
+      x = random() * width;
+      y = random() * height;
+    } while (Math.hypot((x - width / 2) / (width / 2), (y - height / 2) / (height / 2)) < 0.55 && random() < 0.85);
+    const size = 30 + random() * 90;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(random() * Math.PI);
+    if (random() < 0.5) {
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+      ctx.lineWidth = size * 0.09;
+    } else {
+      ctx.strokeStyle = rgba(glow, 0.55);
+      ctx.lineWidth = 1.2;
+    }
+    drawSnowflake(ctx, size, random);
+    ctx.restore();
+  }
+}
+
+// Strong at the edges and corners, faint in the middle.
+function fadeTowardsMiddle(ctx, width, height) {
+  ctx.save();
+  ctx.globalCompositeOperation = "destination-in";
+  ctx.translate(width / 2, height / 2);
+  ctx.scale(width / 2, height / 2);
+  const mask = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.SQRT2);
+  mask.addColorStop(0, "rgba(0, 0, 0, 0.1)");
+  mask.addColorStop(0.3, "rgba(0, 0, 0, 0.12)");
+  mask.addColorStop(0.75, "rgba(0, 0, 0, 0.85)");
+  mask.addColorStop(1, "rgba(0, 0, 0, 1)");
+  ctx.fillStyle = mask;
+  ctx.fillRect(-2, -2, 4, 4);
+  ctx.restore();
+}
+
+const textureCache = { key: "", url: "" };
+
+function textureLayer(name, color) {
+  if (!TEXTURE_NAMES.includes(name) || name === "none") return "none";
+  const width = Math.max(1, window.innerWidth), height = Math.max(1, window.innerHeight);
+  const key = `${name}:${color}:${width}x${height}`;
+  if (textureCache.key !== key) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    const preset = BG_COLORS.find(([value]) => value === color);
+    const glow = preset ? preset[2] : bright(color, 0.62);
+    ({ grunge: drawGrunge, contour: drawContour, crystal: drawCrystal })[name](ctx, width, height, glow);
+    fadeTowardsMiddle(ctx, width, height);
+    textureCache.key = key;
+    textureCache.url = `url(${canvas.toDataURL("image/png")}) 0 0 / 100% 100% no-repeat`;
+  }
+  return textureCache.url;
+}
+
+let textureResizeTimer = 0;
+window.addEventListener("resize", () => {
+  clearTimeout(textureResizeTimer);
+  textureResizeTimer = setTimeout(() => {
+    if (state.settings && state.settings.bgTexture !== "none") applyBackground();
+  }, 250);
+});
+
 function applyTheme(theme) {
   const root = document.documentElement;
   for (const [name, value] of Object.entries(theme)) root.style.setProperty(name, value);
@@ -416,6 +608,7 @@ function applyBackground() {
     }
   }
   applyTheme(file ? FROST_THEME : themeFor(s.bgColor || "#080c17"));
+  root.style.setProperty("--texture", file ? "none" : textureLayer(s.bgTexture, s.bgColor || "#080c17"));
   const amount = Number(s.bgAmount) || 0;
   document.body.classList.toggle("has-media", Boolean(file));
   document.body.classList.toggle("glass", Boolean(file) && s.bgEffect === "glass");
@@ -485,6 +678,7 @@ function renderBackgroundSettings() {
   const media = s.bgMode !== "color";
   markSegmented("bg-mode", s.bgMode);
   markSegmented("bg-effect", s.bgEffect);
+  markSegmented("bg-texture", s.bgTexture);
   markSwatches();
   $("bg-color-row").classList.toggle("hidden", media);
   $("bg-media-row").classList.toggle("hidden", !media);
@@ -1025,6 +1219,7 @@ function start() {
   $("custom-fps").addEventListener("input", () => setSetting("customFps", $("custom-fps").value.trim()));
   buildSegmented("bg-mode", "bgMode");
   buildSegmented("bg-effect", "bgEffect");
+  buildSegmented("bg-texture", "bgTexture");
   buildSwatches();
   bindSlider("bg-amount", "bgAmount");
   bindSlider("bg-dim", "bgDim");

@@ -39,7 +39,7 @@ body { background: transparent; }
   inset: 0;
   z-index: -1;
   overflow: hidden;
-  background: radial-gradient(110% 40% at 0% 0%, var(--glow), transparent 70%), var(--bg);
+  background: var(--texture, none), radial-gradient(110% 40% at 0% 0%, var(--glow), transparent 70%), var(--bg);
 }
 body.has-media #backdrop { background: #000; }
 #backdrop-media, #backdrop-dim { position: absolute; inset: 0; }

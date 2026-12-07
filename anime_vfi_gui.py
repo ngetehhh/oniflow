@@ -87,6 +87,13 @@ DEFAULT_SETTINGS = {
     "default_slow_motion": "Off",
     "ae_extension_enabled": False,
     "theme_color": "#080c17",
+    "bg_mode": "color",  # color | image | video
+    "bg_texture": "none",  # none | grunge | contour | crystal (with a colour)
+    "bg_image": "",
+    "bg_video": "",
+    "bg_effect": "blur",  # none | blur | glass (with a picture or video)
+    "bg_amount": 40,
+    "bg_dim": 35,
 }
 APP_VERSION = "0.9.19-beta"
 UPDATE_REQUEST_HEADERS = {
@@ -573,6 +580,415 @@ THEME_ALL_COLORS = frozenset(THEME_SURFACES) | {
 }
 
 
+# ---------- Window background: a colour with a texture, a picture or a video ----------
+#
+# Tk draws every frame opaque, so the background lives in a borderless window kept right behind
+# Oniflow's main window. The main window's own background colour becomes see-through (a colour
+# key) and, over a picture or video, the whole window is slightly see-through as well.
+
+BACKDROP_KEY = "#010203"  # never used by a widget; these pixels show the backdrop window
+BACKDROP_TEXTURES = ("none", "grunge", "contour", "crystal")
+BACKDROP_EFFECTS = ("none", "blur", "glass")
+MEDIA_THEME_COLOR = THEME_PRESETS["Graphite"][0]  # pictures come in every colour: stay neutral
+
+
+def backdrop_file(settings: dict[str, object]) -> str:
+    mode = settings.get("bg_mode")
+    file = str(settings.get("bg_image" if mode == "image" else "bg_video" if mode == "video" else "", "") or "")
+    return file if file and Path(file).is_file() else ""
+
+
+def backdrop_active(settings: dict[str, object]) -> bool:
+    if settings.get("bg_mode") in ("image", "video"):
+        return bool(backdrop_file(settings))
+    return settings.get("bg_texture", "none") in BACKDROP_TEXTURES[1:]
+
+
+def _fractal_noise(width: int, height: int, cells: tuple[int, ...], seed: int):
+    """Smooth noise in 0..1: random grids of several sizes, scaled up and averaged."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    total = np.zeros((height, width), np.float32)
+    weight, weights = 1.0, 0.0
+    for cell in cells:
+        small = rng.random((height // cell + 3, width // cell + 3), dtype=np.float32)
+        big = Image.fromarray(small, "F").resize(((width // cell + 3) * cell, (height // cell + 3) * cell),
+                                                Image.Resampling.BICUBIC)
+        total += np.asarray(big, np.float32)[cell:cell + height, cell:cell + width] * weight
+        weights += weight
+        weight *= 0.55
+    total /= weights
+    return (total - total.min()) / max(1e-6, float(total.max() - total.min()))
+
+
+def _edge_fade(width: int, height: int):
+    """Strong at the edges and corners, faint in the middle (the panel's radial mask)."""
+    import numpy as np
+
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+    r = np.sqrt(((xx - width / 2) / (width / 2)) ** 2 + ((yy - height / 2) / (height / 2)) ** 2) / np.sqrt(2)
+    stops_r, stops_a = [0, 0.3, 0.75, 1.0], [0.1, 0.12, 0.85, 1.0]
+    return np.interp(r, stops_r, stops_a).astype(np.float32)
+
+
+def _snowflake(draw, x: float, y: float, size: float, angle: float, width: float, color, rng) -> None:
+    import math
+
+    def point(distance: float, rotation: float) -> tuple[float, float]:
+        return x + distance * math.sin(rotation), y - distance * math.cos(rotation)
+
+    for arm in range(6):
+        rotation = angle + arm * math.pi / 3
+        draw.line([point(0, rotation), point(size, rotation)], fill=color, width=max(1, round(width)))
+        for k, t in enumerate((0.38, 0.6, 0.8)):
+            length = size * (0.34 - k * 0.08)
+            base = point(size * t, rotation)
+            for side in (-1, 1):
+                tip = (base[0] + length * math.sin(rotation + side * math.pi / 3),
+                       base[1] - length * math.cos(rotation + side * math.pi / 3))
+                draw.line([base, tip], fill=color, width=max(1, round(width)))
+        cx, cy = point(size * 1.07, rotation)
+        radius = size * 0.07
+        draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), outline=color, width=max(1, round(width * 0.8)))
+        if rng.random() < 0.5:
+            bx, by = point(size * 0.55, rotation + 0.36)
+            small = size * 0.04
+            draw.ellipse((bx - small, by - small, bx + small, by + small), outline=color, width=1)
+
+
+def render_texture(width: int, height: int, name: str, glow: str):
+    """Grunge, Contour or Crystal as an RGBA layer, drawn the same way as the After Effects panel."""
+    import numpy as np
+    from PIL import ImageDraw
+
+    layer = np.zeros((height, width, 4), np.float32)
+    glow_rgb = np.array(_rgb(glow), np.float32)
+    if name == "grunge":
+        noise = _fractal_noise(width, height, (110, 48, 18, 6, 2), 11) - 0.5
+        dark = np.clip(-noise * 1.8, 0, 1) * 0.55
+        light = np.clip(noise * 1.8, 0, 1) * 0.12
+        layer[..., :3] = np.where((noise > 0)[..., None], glow_rgb, 0)
+        layer[..., 3] = np.where(noise > 0, light, dark)
+    elif name == "contour":
+        levels = 13
+        field = _fractal_noise(width, height, (300, 150, 80), 23) * levels
+        gy, gx = np.gradient(field)
+        slope = np.maximum(0.02, np.hypot(gx, gy))
+        line = np.clip(1 - np.abs(field - np.round(field)) / slope / 0.9, 0, 1)
+        line[slope < 0.03] = 0  # flat spots would draw blobs instead of lines
+        strong = np.where(np.round(field) % 4 == 0, 0.75, 0.4)
+        layer[..., :3] = glow_rgb
+        layer[..., 3] = line * strong
+    elif name == "crystal":
+        rng = np.random.default_rng(37)
+        image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        for _ in range(round(width * height / 26000) + 6):
+            while True:
+                x, y = rng.random() * width, rng.random() * height
+                near_middle = np.hypot((x - width / 2) / (width / 2), (y - height / 2) / (height / 2)) < 0.55
+                if not near_middle or rng.random() >= 0.85:
+                    break
+            size = 30 + rng.random() * 90
+            angle = rng.random() * np.pi
+            if rng.random() < 0.5:
+                _snowflake(draw, x, y, size, angle, size * 0.09, (255, 255, 255, 13), rng)
+            else:
+                _snowflake(draw, x, y, size, angle, 1.2, (*_rgb(glow), 140), rng)
+        layer = np.asarray(image, np.float32)
+        layer[..., 3] /= 255
+    else:
+        return None
+    layer[..., 3] *= _edge_fade(width, height)
+    return layer
+
+
+def render_color_backdrop(width: int, height: int, color: str, texture: str):
+    """The theme's colour with its soft top-left glow and, optionally, a texture."""
+    import numpy as np
+
+    background, glow, *_ = theme_parts(color)
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+    # radial-gradient(110% 40% at 0% 0%, glow 16%, transparent 70%)
+    distance = np.sqrt((xx / (1.10 * width)) ** 2 + (yy / (0.40 * height)) ** 2)
+    glow_alpha = 0.16 * np.clip(1 - distance / 0.7, 0, 1)
+    image = np.empty((height, width, 3), np.float32)
+    image[:] = _rgb(background)
+    image += (np.array(_rgb(glow), np.float32) - image) * glow_alpha[..., None]
+    layer = render_texture(width, height, texture, glow)
+    if layer is not None:
+        image += (layer[..., :3] - image) * layer[..., 3:4]
+    return Image.fromarray(np.clip(image, 0, 255).astype(np.uint8), "RGB")
+
+
+def glass_mask(width: int, height: int, panels: list[tuple[int, int, int, int]]):
+    from PIL import ImageDraw
+
+    mask = Image.new("L", (width, height), 0)
+    draw = ImageDraw.Draw(mask)
+    for x, y, w, h in panels:
+        draw.rounded_rectangle((x, y, x + w - 1, y + h - 1), radius=12, fill=255)
+    return mask
+
+
+def render_media_backdrop(source, width: int, height: int, effect: str, amount: int, dim: int,
+                          panels: list[tuple[int, int, int, int]]):
+    """A picture scaled to cover the window, then blurred (Blur), or blurred only behind the
+    panels so they look like frosted glass (Liquid Glass), then darkened."""
+    from PIL import ImageFilter, ImageOps
+
+    image = ImageOps.fit(source.convert("RGB"), (width, height), Image.Resampling.LANCZOS)
+    radius = max(0.0, amount * 0.25)
+    if effect == "blur" and radius:
+        image = image.filter(ImageFilter.GaussianBlur(radius))
+    elif effect == "glass":
+        frosted = image.filter(ImageFilter.GaussianBlur(2 + amount * 0.3))
+        frosted = Image.blend(frosted, Image.new("RGB", frosted.size, "#ffffff"), 0.08)
+        image.paste(frosted, (0, 0), glass_mask(width, height, panels))
+    if dim:
+        image = Image.blend(image, Image.new("RGB", image.size, "#000000"), min(0.9, dim / 100))
+    return image
+
+
+def media_video_filter(width: int, height: int, effect: str, amount: int, dim: int, mask: str = "") -> tuple[list[str], str]:
+    """ffmpeg inputs and filter for a looping video background: the video drawn the same way
+    as render_media_backdrop draws a picture, at 20 frames per second."""
+    keep = max(0.1, 1 - min(90, dim) / 100)
+    cover = f"fps=20,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1"
+    darken = f"lutrgb=r=val*{keep:.2f}:g=val*{keep:.2f}:b=val*{keep:.2f}"
+    sigma = max(0.0, amount * 0.25)
+    if effect == "glass" and mask:
+        graph = (
+            f"[0:v]{cover},split[sharp][soft];[soft]gblur=sigma={2 + amount * 0.3:.1f}[frost];"
+            f"[1:v]scale={width}:{height},format=gray[mask];[frost][mask]alphamerge[glass];"
+            f"[sharp][glass]overlay=format=auto,{darken},format=rgb24"
+        )
+        return ["-loop", "1", "-i", mask], graph
+    blur = f",gblur=sigma={sigma:.1f}" if effect == "blur" and sigma else ""
+    return [], f"[0:v]{cover}{blur},{darken},format=rgb24"
+
+
+class Backdrop:
+    """The borderless window behind Oniflow's main window that shows its background."""
+
+    def __init__(self, app: "AnimeVfiPro") -> None:
+        import tkinter
+
+        self.app = app
+        self.root = app.root
+        self.window = tkinter.Toplevel(self.root)
+        self.window.withdraw()
+        self.window.overrideredirect(True)
+        self.label = tkinter.Label(self.window, bd=0, highlightthickness=0, bg="#000000")
+        self.label.pack(fill="both", expand=True)
+        self.photo = None
+        self.size = (0, 0)
+        self.signature: tuple = ()
+        self.source_image = None
+        self.source_path = ""
+        self.video: subprocess.Popen | None = None
+        self.video_frame: bytes | None = None
+        self.video_size = (0, 0)
+        self.video_paused = False
+        self.mask_path = Path(tempfile.gettempdir()) / "oniflow-glass-mask.png"
+        self.active = False
+        self._styled = False
+        for event in ("<Configure>", "<FocusIn>", "<Map>"):
+            self.root.bind(event, self._follow, add="+")
+        self.root.bind("<Unmap>", lambda _event: self.window.withdraw() if self.active else None, add="+")
+
+    # ----- window handling -----
+
+    def _hwnd(self, widget) -> int:
+        user32 = ctypes.windll.user32
+        handle = widget.winfo_id()
+        return user32.GetParent(handle) or handle
+
+    def _style(self) -> None:
+        """No taskbar button, never takes focus from Oniflow."""
+        if self._styled or sys.platform != "win32":
+            return
+        user32 = ctypes.windll.user32
+        hwnd = self._hwnd(self.window)
+        ws_ex_toolwindow, ws_ex_noactivate = 0x00000080, 0x08000000
+        user32.SetWindowLongW(hwnd, -20, user32.GetWindowLongW(hwnd, -20) | ws_ex_toolwindow | ws_ex_noactivate)
+        self._styled = True
+
+    def _restack(self) -> None:
+        if sys.platform != "win32":
+            return
+        swp_nosize, swp_nomove, swp_noactivate = 0x0001, 0x0002, 0x0010
+        ctypes.windll.user32.SetWindowPos(
+            self._hwnd(self.window), self._hwnd(self.root), 0, 0, 0, 0, swp_nosize | swp_nomove | swp_noactivate
+        )
+
+    def _follow(self, event=None) -> None:
+        if not self.active or (event is not None and event.widget is not self.root):
+            return
+        if self.root.state() == "iconic":
+            self.window.withdraw()
+            return
+        x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
+        width, height = self.root.winfo_width(), self.root.winfo_height()
+        if self.window.state() == "withdrawn":
+            self.window.deiconify()
+            self._style()
+        self.window.geometry(f"{width}x{height}+{x}+{y}")
+        self._restack()
+        if (width, height) != self.size:
+            self.size = (width, height)
+            self.root.after(120, self._resize_check, (width, height))
+
+    def _resize_check(self, size: tuple[int, int]) -> None:
+        if size == self.size:
+            self.signature = ()  # force a redraw at the new size
+            self.refresh()
+
+    # ----- drawing -----
+
+    def panels(self) -> list[tuple[int, int, int, int]]:
+        """Where the main window's panels are, for Liquid Glass."""
+        rects = []
+        origin_x, origin_y = self.root.winfo_rootx(), self.root.winfo_rooty()
+        shell = getattr(self.app, "shell", None)
+        body = getattr(self.app, "body", None)
+        widgets = [child for child in (shell.winfo_children() if shell else []) if child is not body]
+        widgets += body.winfo_children() if body else []
+        for widget in widgets:
+            if widget.winfo_ismapped():
+                rects.append((widget.winfo_rootx() - origin_x, widget.winfo_rooty() - origin_y,
+                               widget.winfo_width(), widget.winfo_height()))
+        return rects
+
+    def refresh(self) -> None:
+        """Show, redraw or hide the background to match the settings."""
+        settings = self.app.settings
+        active = backdrop_active(settings)
+        self._apply_window_attributes(active, settings)
+        if not active:
+            self.stop_video()
+            self.active = False
+            self.window.withdraw()
+            self.signature = ()
+            return
+        self.active = True
+        self.root.update_idletasks()
+        width, height = max(1, self.root.winfo_width()), max(1, self.root.winfo_height())
+        self.size = (width, height)
+        self._follow()
+        mode = settings.get("bg_mode")
+        file = backdrop_file(settings)
+        effect = str(settings.get("bg_effect", "blur"))
+        amount, dim = int(settings.get("bg_amount", 40)), int(settings.get("bg_dim", 35))
+        panels = self.panels() if effect == "glass" else []
+        signature = (mode, file, effect, amount, dim, width, height, tuple(panels),
+                     settings.get("theme_color"), settings.get("bg_texture"))
+        if signature == self.signature:
+            return
+        self.signature = signature
+        if mode == "video":
+            self.start_video(file, width, height, effect, amount, dim, panels)
+            return
+        self.stop_video()
+        try:
+            if mode == "image":
+                if file != self.source_path:
+                    self.source_image = Image.open(file)
+                    self.source_image.load()
+                    self.source_path = file
+                image = render_media_backdrop(self.source_image, width, height, effect, amount, dim, panels)
+            else:
+                image = render_color_backdrop(width, height, str(settings.get("theme_color", DEFAULT_THEME_COLOR)),
+                                              str(settings.get("bg_texture", "none")))
+        except Exception as exc:
+            self.app._log(f"Background could not be shown: {exc}")
+            return
+        self._show(image)
+
+    def _show(self, image) -> None:
+        from PIL import ImageTk
+
+        self.photo = ImageTk.PhotoImage(image)
+        self.label.configure(image=self.photo)
+
+    def _apply_window_attributes(self, active: bool, settings: dict[str, object]) -> None:
+        media = active and settings.get("bg_mode") in ("image", "video")
+        try:
+            self.root.wm_attributes("-transparentcolor", BACKDROP_KEY if active else "")
+            glass = settings.get("bg_effect") == "glass"
+            self.root.wm_attributes("-alpha", (0.8 if glass else 0.9) if media else 1.0)
+        except Exception:
+            pass
+
+    # ----- video -----
+
+    def start_video(self, file: str, width: int, height: int, effect: str, amount: int, dim: int,
+                    panels: list[tuple[int, int, int, int]]) -> None:
+        self.stop_video()
+        mask = ""
+        if effect == "glass":
+            glass_mask(width, height, panels).save(self.mask_path)
+            mask = str(self.mask_path)
+        extra_inputs, graph = media_video_filter(width, height, effect, amount, dim, mask)
+        local = ROOT / "tools" / "ffmpeg.exe"
+        command = [str(local) if local.is_file() else "ffmpeg", "-v", "error", "-stream_loop", "-1", "-re",
+                   "-i", file, *extra_inputs, "-filter_complex", graph, "-an", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        try:
+            self.video = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as exc:
+            self.app._log(f"Background video could not start: {exc}")
+            return
+        self.video_size = (width, height)
+        self.video_paused = False
+        process = self.video
+        threading.Thread(target=self._read_video, args=(process, width * height * 3), daemon=True).start()
+        self.root.after(50, self._show_video_frame, process)
+
+    def _read_video(self, process: subprocess.Popen, frame_bytes: int) -> None:
+        while process.poll() is None:
+            data = process.stdout.read(frame_bytes)
+            if len(data) < frame_bytes:
+                break
+            self.video_frame = data
+
+    def _show_video_frame(self, process: subprocess.Popen) -> None:
+        if process is not self.video:
+            return
+        # A playing video costs CPU and GPU time, so it rests while Oniflow interpolates.
+        if self.app.process is not None:
+            self.video_paused = True
+            self.stop_video(keep_state=True)
+            self.root.after(1000, self._resume_video_when_idle)
+            return
+        frame, self.video_frame = self.video_frame, None
+        if frame is not None:
+            self._show(Image.frombuffer("RGB", self.video_size, frame, "raw", "RGB", 0, 1))
+        self.root.after(50, self._show_video_frame, process)
+
+    def _resume_video_when_idle(self) -> None:
+        if not self.video_paused or not self.active:
+            return
+        if self.app.process is not None:
+            self.root.after(1000, self._resume_video_when_idle)
+            return
+        self.video_paused = False
+        self.signature = ()
+        self.refresh()
+
+    def stop_video(self, keep_state: bool = False) -> None:
+        process, self.video = self.video, None
+        self.video_frame = None
+        if not keep_state:
+            self.video_paused = False
+        if process and process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                pass
+
+
 def load_settings() -> dict[str, object]:
     settings = dict(DEFAULT_SETTINGS)
     source = SETTINGS_PATH if SETTINGS_PATH.exists() else LEGACY_SETTINGS_PATH
@@ -866,6 +1282,8 @@ class AnimeVfiPro:
         if ACCESS_FEATURE_ENABLED:
             self._update_access_summary()
         self._build()
+        self.backdrop = Backdrop(self)
+        self.root.after(400, self.backdrop.refresh)
         self.root.after(300, self._ensure_offline_license)
         self.root.after(50, self._register_main_drop_targets)
         self.root.after(250, lambda: threading.Thread(target=self._startup_device_check, daemon=True).start())
@@ -995,8 +1413,26 @@ class AnimeVfiPro:
         self.license_window = None
 
     def _apply_theme(self, widget: object) -> None:
-        if widget is not None and widget.winfo_exists():
-            apply_theme_tree(widget, theme_color_map(str(self.settings.get("theme_color", DEFAULT_THEME_COLOR))))
+        if widget is None or not widget.winfo_exists():
+            return
+        media = self.settings.get("bg_mode") in ("image", "video") and backdrop_active(self.settings)
+        color = MEDIA_THEME_COLOR if media else str(self.settings.get("theme_color", DEFAULT_THEME_COLOR))
+        mapping = theme_color_map(color)
+        if widget.winfo_toplevel() is self.root and backdrop_active(self.settings):
+            # The main window's own background turns see-through to show the backdrop window.
+            mapping = {**mapping, "#090d18": BACKDROP_KEY}
+        apply_theme_tree(widget, mapping)
+
+    def _apply_appearance(self, *windows: object) -> None:
+        """Recolour the open windows and redraw the background after an Appearance change."""
+        self._apply_theme(self.root)
+        for window in windows:
+            self._apply_theme(window)
+        if self.status_window and self.status_window.winfo_exists():
+            self._apply_theme(self.status_window)
+        backdrop = getattr(self, "backdrop", None)
+        if backdrop:
+            backdrop.refresh()
 
     @staticmethod
     def _apply_window_icon(window: ctk.CTk | ctk.CTkToplevel) -> None:
@@ -1067,6 +1503,7 @@ class AnimeVfiPro:
 
         shell = ctk.CTkFrame(self.root, fg_color="#090d18", corner_radius=0)
         shell.pack(fill="both", expand=True)
+        self.shell = shell
         shell.grid_columnconfigure(0, weight=1)
         shell.grid_rowconfigure(1, weight=1)
 
@@ -2607,20 +3044,46 @@ class AnimeVfiPro:
             anchor="w", padx=14, pady=(12, 2)
         )
         ctk.CTkLabel(
-            card, text="Colour of Oniflow. The last button picks any colour.", text_color="#b6c2d2", anchor="w"
-        ).pack(anchor="w", padx=14, pady=(0, 6))
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(anchor="w", padx=14, pady=(0, 12))
+            card, text="Background of Oniflow: a colour, a picture or a video. Changes apply right away.",
+            text_color="#b6c2d2", anchor="w",
+        ).pack(anchor="w", padx=14, pady=(0, 8))
+
+        def segmented(master, values: dict[str, str], key: str) -> ctk.CTkSegmentedButton:
+            labels = {label: value for value, label in values.items()}
+            control = ctk.CTkSegmentedButton(
+                master, values=list(values.values()), fg_color="#1b2940", unselected_color="#1b2940",
+                unselected_hover_color="#273b59", selected_color="#287bb5", selected_hover_color="#3292d0",
+                text_color="#f1f5f9", command=lambda label: change(key, labels[label]),
+            )
+            control.set(values.get(str(self.settings.get(key)), next(iter(values.values()))))
+            return control
+
+        def change(key: str, value: object) -> None:
+            self.settings[key] = value
+            self._save_settings_file(self.settings)
+            layout()
+            self._apply_appearance(window)
+
+        def row(master, label: str) -> ctk.CTkFrame:
+            line = ctk.CTkFrame(master, fg_color="transparent")
+            line.pack(fill="x", padx=14, pady=(0, 8))
+            ctk.CTkLabel(line, text=label, width=90, anchor="w", text_color="#94a3b8").pack(side="left")
+            return line
+
+        segmented(row(card, "Background"), {"color": "Colour", "image": "Picture", "video": "Video"}, "bg_mode").pack(
+            side="left", fill="x", expand=True
+        )
+        holder = ctk.CTkFrame(card, fg_color="transparent")
+        holder.pack(fill="x", padx=2, pady=(0, 6))
+
+        # Colour: presets, any colour, and a faint texture.
+        color_box = ctk.CTkFrame(holder, fg_color="transparent")
+        swatch_row = row(color_box, "Colour")
         swatches: dict[str, ctk.CTkButton] = {}
 
         def choose(color: str) -> None:
-            self.settings["theme_color"] = color.lower()
-            self._save_settings_file(self.settings)
+            change("theme_color", color.lower())
             mark()
-            self._apply_theme(self.root)
-            self._apply_theme(window)
-            if self.status_window and self.status_window.winfo_exists():
-                self._apply_theme(self.status_window)
 
         def pick_custom() -> None:
             current = str(self.settings.get("theme_color", DEFAULT_THEME_COLOR))
@@ -2635,9 +3098,9 @@ class AnimeVfiPro:
                 button.configure(border_color="#ffffff" if color == current else theme_parts(color)[1])
             custom.configure(border_color="#ffffff" if current not in swatches else "#475569")
 
-        for name, (color, glow, *_rest) in THEME_PRESETS.items():
+        for color, glow, *_rest in THEME_PRESETS.values():
             button = ctk.CTkButton(
-                row, text="", width=30, height=30, corner_radius=15, border_width=2,
+                swatch_row, text="", width=30, height=30, corner_radius=15, border_width=2,
                 fg_color=mix_color(color, glow, 0.25), hover_color=mix_color(color, glow, 0.4),
                 border_color=glow, command=lambda value=color: choose(value),
             )
@@ -2645,11 +3108,74 @@ class AnimeVfiPro:
             button._oniflow_theme_base = {}  # type: ignore[attr-defined]
             swatches[color] = button
         custom = ctk.CTkButton(
-            row, text="+", width=30, height=30, corner_radius=15, border_width=2, fg_color="#1f2937",
+            swatch_row, text="+", width=30, height=30, corner_radius=15, border_width=2, fg_color="#1f2937",
             hover_color="#374151", border_color="#475569", text_color="#f8fafc", command=pick_custom,
         )
         custom.pack(side="left")
         custom._oniflow_theme_base = {}  # type: ignore[attr-defined]
+        segmented(
+            row(color_box, "Texture"),
+            {"none": "None", "grunge": "Grunge", "contour": "Contour", "crystal": "Crystal"},
+            "bg_texture",
+        ).pack(side="left", fill="x", expand=True)
+
+        # Picture or video: the file, Blur or Liquid Glass and how strong, and how dark.
+        media_box = ctk.CTkFrame(holder, fg_color="transparent")
+        file_row = row(media_box, "File")
+        path_label = ctk.CTkLabel(file_row, text="", anchor="w", text_color="#cbd5e1")
+        ctk.CTkButton(
+            file_row, text="Browse", width=78, fg_color="#273449", hover_color="#334155", command=lambda: browse()
+        ).pack(side="right")
+        path_label.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        segmented(row(media_box, "Effect"), {"none": "None", "blur": "Blur", "glass": "Liquid Glass"}, "bg_effect").pack(
+            side="left", fill="x", expand=True
+        )
+        amount_row = row(media_box, "Strength")
+
+        def slider(master, key: str, top: int) -> None:
+            value_label = ctk.CTkLabel(master, text="", width=44, anchor="e", text_color="#cbd5e1")
+            control = ctk.CTkSlider(
+                master, from_=0, to=top, number_of_steps=top, button_color="#dbeafe", button_hover_color="#ffffff",
+                progress_color="#287bb5", fg_color="#1b2940",
+                command=lambda value: value_label.configure(text=f"{round(value)}%"),
+            )
+            control.set(int(self.settings.get(key, 0)))
+            value_label.configure(text=f"{int(self.settings.get(key, 0))}%")
+            # Redrawing a large picture or restarting a video is slow, so apply on release.
+            control.bind("<ButtonRelease-1>", lambda _event: change(key, round(control.get())))
+            control.pack(side="left", fill="x", expand=True)
+            value_label.pack(side="left")
+
+        slider(amount_row, "bg_amount", 100)
+        slider(row(media_box, "Darken"), "bg_dim", 90)
+
+        def browse() -> None:
+            video = self.settings.get("bg_mode") == "video"
+            picked = filedialog.askopenfilename(
+                parent=window,
+                title="Choose a background video" if video else "Choose a background picture",
+                filetypes=[("Videos", "*.mp4 *.webm *.mov *.mkv *.m4v")] if video
+                else [("Pictures", "*.png *.jpg *.jpeg *.webp *.bmp *.gif")],
+            )
+            if picked:
+                change("bg_video" if video else "bg_image", str(Path(picked)))
+
+        def layout() -> None:
+            mode = self.settings.get("bg_mode")
+            media = mode in ("image", "video")
+            color_box.pack_forget()
+            media_box.pack_forget()
+            (media_box if media else color_box).pack(fill="x")
+            if media:
+                file = str(self.settings.get("bg_image" if mode == "image" else "bg_video", "") or "")
+                text = file if file and Path(file).is_file() else (f"Not found: {file}" if file else "No file chosen")
+                path_label.configure(text=text if len(text) < 60 else "…" + text[-58:])
+                if self.settings.get("bg_effect") == "none":
+                    amount_row.pack_forget()
+                elif not amount_row.winfo_ismapped():
+                    amount_row.pack(fill="x", padx=14, pady=(0, 8), after=amount_row.master.winfo_children()[1])
+
+        layout()
         mark()
 
     def _build_ae_extension_card(self, parent: ctk.CTkScrollableFrame, window: ctk.CTkToplevel) -> None:
@@ -3133,6 +3659,9 @@ try {
         ):
             return
         self.cancel()
+        backdrop = getattr(self, "backdrop", None)
+        if backdrop:
+            backdrop.stop_video()
         self.root.destroy()
 
 

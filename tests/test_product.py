@@ -634,6 +634,29 @@ class ProductTests(unittest.TestCase):
             self.assertIn(f'["{color}", "{name}"', panel)
         self.assertIn("FROST_THEME", panel)
 
+    def test_window_background_settings_and_rendering(self):
+        gui = anime_vfi_gui
+        panel = (ROOT / "ae-extension" / "main.js").read_text(encoding="utf-8")
+        names = ", ".join(f'"{name}"' for name in gui.BACKDROP_TEXTURES)
+        self.assertIn(f"const TEXTURE_NAMES = [{names}];", panel)
+        settings = dict(gui.DEFAULT_SETTINGS)
+        self.assertFalse(gui.backdrop_active(settings))
+        settings["bg_texture"] = "contour"
+        self.assertTrue(gui.backdrop_active(settings))
+        settings.update(bg_mode="image", bg_image=str(ROOT / "missing.png"))
+        self.assertFalse(gui.backdrop_active(settings))
+        for texture in gui.BACKDROP_TEXTURES:
+            image = gui.render_color_backdrop(160, 90, "#220a16", texture)
+            self.assertEqual(image.size, (160, 90))
+        picture = gui.Image.new("RGB", (64, 48), "#808080")
+        glass = gui.render_media_backdrop(picture, 160, 90, "glass", 40, 30, [(10, 10, 60, 40)])
+        self.assertEqual(glass.size, (160, 90))
+        inputs, graph = gui.media_video_filter(160, 90, "blur", 40, 30)
+        self.assertEqual(inputs, [])
+        self.assertIn("gblur", graph)
+        inputs, graph = gui.media_video_filter(160, 90, "glass", 40, 30, "mask.png")
+        self.assertIn("alphamerge", graph)
+
     def test_after_effects_panel_setting_and_job_entry_point(self):
         source = inspect.getsource(anime_vfi_gui)
         self.assertIn("ae_extension_enabled", anime_vfi_gui.DEFAULT_SETTINGS)
