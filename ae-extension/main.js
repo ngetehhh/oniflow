@@ -19,6 +19,7 @@ const PANEL_SETTINGS_FILE = path.join(DATA_FOLDER, "ae_panel_settings.json");
 const DEFAULT_PANEL_SETTINGS = {
   frameRate: "comp",
   backend: "", // "" = the app's default model
+  rifeVersion: "", // last RIFE version picked, used again when RIFE is chosen
   customFps: "60",
   quality: "",
   outputMode: "project",
@@ -169,18 +170,55 @@ function appModels(engine) {
   return (ids.length ? ids : ["gmfss"]).map((id) => MODEL_LABELS[id] || id.toUpperCase());
 }
 
+// Model is GMFSS or RIFE; with RIFE a second row picks the version. The saved value is the
+// app's model label ("GMFSS", "RIFE 4.25"), or "" for the app's default model.
+function splitModel(label) {
+  const match = /^RIFE (.+)$/.exec(label || "");
+  return match ? ["RIFE", match[1]] : [label || "", ""];
+}
+
 function fillModels() {
   const select = $("model");
   const models = appModels(state.engine);
+  const families = [...new Set(models.map((label) => splitModel(label)[0]))];
+  const versions = models.map(splitModel).filter(([family]) => family === "RIFE").map(([, version]) => version);
   const appDefault = readAppSettings().default_backend;
   select.innerHTML = "";
-  for (const [value, label] of [["", `App default (${models.includes(appDefault) ? appDefault : models[0]})`], ...models.map((m) => [m, m])]) {
+  for (const [value, label] of [["", `App default (${models.includes(appDefault) ? appDefault : models[0]})`], ...families.map((f) => [f, f])]) {
     const option = document.createElement("option");
     option.value = value;
     option.textContent = label;
     select.appendChild(option);
   }
-  select.value = models.includes(state.settings.backend) ? state.settings.backend : "";
+  const saved = models.includes(state.settings.backend) ? state.settings.backend : "";
+  const [family, version] = splitModel(saved);
+  select.value = family;
+  const row = $("rife-version");
+  row.innerHTML = "";
+  for (const each of versions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = each;
+    button.classList.toggle("on", each === (version || state.settings.rifeVersion || versions[0]));
+    button.addEventListener("click", () => {
+      state.settings.rifeVersion = each;
+      setSetting("backend", `RIFE ${each}`);
+      fillModels();
+    });
+    row.appendChild(button);
+  }
+  $("rife-row").classList.toggle("hidden", family !== "RIFE");
+}
+
+function pickModelFamily(family) {
+  if (family !== "RIFE") {
+    setSetting("backend", family);
+  } else {
+    const versions = appModels(state.engine).map(splitModel).filter(([f]) => f === "RIFE").map(([, v]) => v);
+    const version = versions.includes(state.settings.rifeVersion) ? state.settings.rifeVersion : versions[0];
+    setSetting("backend", `RIFE ${version}`);
+  }
+  fillModels();
 }
 
 function readAppSettings() {
@@ -371,7 +409,7 @@ function targetText() {
 
 function renderSummary() {
   const count = usableLayers().length;
-  const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, $("model").selectedOptions[0]?.textContent || "", state.settings.quality];
+  const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, state.settings.backend || $("model").selectedOptions[0]?.textContent || "", state.settings.quality];
   $("interpolate").title = count ? parts.join(" · ") : "";
   $("controls").classList.toggle("hidden", state.busy);
   $("interpolate").querySelector("span").textContent = count > 1 ? `Interpolate ${count} layers` : "Interpolate";
@@ -739,7 +777,7 @@ function start() {
   });
   $("custom-fps").value = state.settings.customFps;
   fillModels();
-  $("model").addEventListener("change", () => setSetting("backend", $("model").value));
+  $("model").addEventListener("change", () => pickModelFamily($("model").value));
   $("custom-fps").addEventListener("input", () => setSetting("customFps", $("custom-fps").value.trim()));
   $("hide-original").addEventListener("change", (event) => setSetting("hideOriginal", event.target.checked));
   $("open-folder").addEventListener("change", (event) => setSetting("openFolder", event.target.checked));

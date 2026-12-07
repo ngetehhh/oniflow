@@ -612,6 +612,12 @@ class ProductTests(unittest.TestCase):
         command = anime_vfi_gui.ae_job_command({**job, "backend": "RIFE 4.25"}, settings, Path("c.json"))
         self.assertEqual(command[command.index("--backend") + 1], "rife425")
 
+    def test_model_menu_splits_rife_versions(self):
+        self.assertEqual(anime_vfi_gui.split_model_label("RIFE 4.25"), ("RIFE", "4.25"))
+        self.assertEqual(anime_vfi_gui.split_model_label("GMFSS"), ("GMFSS", ""))
+        self.assertEqual(anime_vfi_gui.join_model_label("RIFE", "4.6"), "RIFE 4.6")
+        self.assertEqual(anime_vfi_gui.join_model_label("GMFSS", "4.6"), "GMFSS")
+
     def test_after_effects_panel_setting_and_job_entry_point(self):
         source = inspect.getsource(anime_vfi_gui)
         self.assertIn("ae_extension_enabled", anime_vfi_gui.DEFAULT_SETTINGS)

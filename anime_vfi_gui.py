@@ -411,6 +411,16 @@ GPU_THROTTLE_MS = {"100%": 0, "80%": 5, "60%": 15, "40%": 30}
 QUALITY_SCALES = {"Fast": "0.5", "Normal": "0.75", "Quality": "1.0"}
 
 
+def split_model_label(label: str) -> tuple[str, str]:
+    """"RIFE 4.25" -> ("RIFE", "4.25"); models without versions -> ("GMFSS", "")."""
+    family, _, version = label.partition(" ")
+    return (family, version) if family == "RIFE" and version else (label, "")
+
+
+def join_model_label(family: str, version: str) -> str:
+    return f"{family} {version}" if family == "RIFE" and version else family
+
+
 def load_settings() -> dict[str, object]:
     settings = dict(DEFAULT_SETTINGS)
     source = SETTINGS_PATH if SETTINGS_PATH.exists() else LEGACY_SETTINGS_PATH
@@ -1108,7 +1118,25 @@ class AnimeVfiPro:
             unselected_hover_color="#273b59",
         )
         tabs.pack(fill="x", padx=12, pady=(0, 3))
-        self._field(profile_card, "Model", variable=self.model_name, options=list(self.backend_labels.values()), compact=True)
+        # Model is GMFSS or RIFE; picking RIFE shows which RIFE version to run.
+        labels = list(self.backend_labels.values())
+        families = list(dict.fromkeys(split_model_label(label)[0] for label in labels))
+        versions = [version for family, version in map(split_model_label, labels) if family == "RIFE"]
+        self.model_family = ctk.StringVar()
+        self.rife_version = ctk.StringVar(value=versions[0] if versions else "")
+        self._syncing_model = False
+        model_row = ctk.CTkFrame(profile_card, fg_color="transparent")
+        model_row.pack(fill="x", padx=8)
+        model_row.grid_columnconfigure((0, 1), weight=1, uniform="model_fields")
+        self.model_family_field = ctk.CTkFrame(model_row, fg_color="transparent")
+        self._field(self.model_family_field, "Model", variable=self.model_family, options=families, compact=True)
+        self.rife_version_field = ctk.CTkFrame(model_row, fg_color="transparent")
+        if versions:
+            self._field(self.rife_version_field, "RIFE Version", variable=self.rife_version, options=versions, compact=True)
+        self._model_name_changed()
+        self.model_family.trace_add("write", self._model_parts_changed)
+        self.rife_version.trace_add("write", self._model_parts_changed)
+        self.model_name.trace_add("write", self._model_name_changed)
 
         interpolation_row = ctk.CTkFrame(profile_card, fg_color="transparent")
         interpolation_row.pack(fill="x", padx=8, pady=(0, 6))
@@ -1902,6 +1930,32 @@ class AnimeVfiPro:
             entry.insert(0, value or "")
             entry.configure(state="disabled")
             entry.pack(fill="x", padx=horizontal_padding)
+
+    def _model_parts_changed(self, *_args: object) -> None:
+        if self._syncing_model:
+            return
+        label = join_model_label(self.model_family.get(), self.rife_version.get())
+        if label in self.backend_labels.values():
+            self.model_name.set(label)
+        self._layout_model_fields()
+
+    def _model_name_changed(self, *_args: object) -> None:
+        # Keeps the two menus in step when the model is set elsewhere (job defaults, settings reset).
+        family, version = split_model_label(self.model_name.get())
+        self._syncing_model = True
+        self.model_family.set(family)
+        if version:
+            self.rife_version.set(version)
+        self._syncing_model = False
+        self._layout_model_fields()
+
+    def _layout_model_fields(self) -> None:
+        if self.model_family.get() == "RIFE":
+            self.model_family_field.grid(row=0, column=0, columnspan=1, sticky="ew")
+            self.rife_version_field.grid(row=0, column=1, sticky="ew")
+        else:
+            self.model_family_field.grid(row=0, column=0, columnspan=2, sticky="ew")
+            self.rife_version_field.grid_remove()
 
     def _frame_rate_mode_changed(self, *_args: object) -> None:
         if self.multiplier.get() == CUSTOM_FRAME_RATE:
