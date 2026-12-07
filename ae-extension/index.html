@@ -7,101 +7,74 @@
 </head>
 <body>
   <header>
-    <div class="logo"><img src="logo.png" alt=""></div>
-    <div class="brand">
-      <strong>Oniflow</strong>
-      <span>for After Effects</span>
-    </div>
+    <img class="logo" src="logo.png" alt="">
+    <strong>Oniflow</strong>
     <span class="link" id="engine-status" title="Oniflow desktop app"><i></i><b>Looking…</b></span>
+    <button class="icon" id="settings-toggle" title="Settings">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
   </header>
 
-  <nav class="tabs">
-    <button class="tab active" data-tab="interpolate">Interpolate</button>
-    <button class="tab" data-tab="settings">Settings</button>
-    <span class="tab-glider"></span>
-  </nav>
-
   <main id="tab-interpolate" class="page">
-    <section class="card">
-      <div class="card-head">
-        <h2>Layers</h2>
-        <span class="count" id="layer-count">0</span>
-      </div>
-      <ul id="selection" class="selection"><li class="empty">Select one or more layers in a composition.</li></ul>
-    </section>
+    <div class="head"><h2>Layers</h2><span class="count" id="layer-count">0</span></div>
+    <ul id="selection" class="selection"><li class="empty">Select layers in a composition.</li></ul>
 
-    <section class="card">
-      <div class="field">
+    <div id="controls">
+      <div class="row">
         <label for="frame-rate">Frame rate</label>
         <div class="inline">
           <select id="frame-rate"></select>
           <input id="custom-fps" class="hidden" type="text" value="60" inputmode="decimal" title="Custom frame rate">
         </div>
       </div>
-      <div class="field">
+      <div class="row">
         <label>Quality</label>
         <div class="segmented" id="quality" data-values="Fast,Normal,Quality"></div>
       </div>
-      <p class="summary" id="summary"></p>
       <button id="interpolate" class="primary" disabled><span>Interpolate</span></button>
-    </section>
+    </div>
 
-    <section class="card job hidden" id="job">
+    <section class="job hidden" id="job">
       <div class="job-head">
-        <div>
-          <div class="job-title" id="job-title">Working…</div>
-          <div class="job-step" id="job-step"></div>
-        </div>
-        <div class="percent" id="job-percent">0%</div>
+        <span class="job-title"><b id="job-title">Working…</b> <span id="job-step"></span></span>
+        <b class="percent" id="job-percent">0%</b>
       </div>
       <div class="bar"><div id="bar-fill"></div></div>
       <div class="stats">
-        <div><span>Elapsed</span><b id="stat-elapsed">0:00</b></div>
-        <div><span>Remaining</span><b id="stat-remaining">—</b></div>
-        <div><span>Speed</span><b id="stat-speed">—</b></div>
+        <span><b id="stat-elapsed">0:00</b> elapsed</span>
+        <span><b id="stat-remaining">—</b> left</span>
+        <span><b id="stat-speed">—</b></span>
+        <button id="cancel" class="text">Cancel</button>
       </div>
       <ul class="queue" id="queue"></ul>
-      <button id="cancel" class="ghost">Cancel</button>
     </section>
 
     <p id="message" class="message hidden"></p>
   </main>
 
   <main id="tab-settings" class="page hidden">
-    <section class="card">
-      <h2>Output</h2>
-      <div class="field">
-        <label>Save results to</label>
-        <div class="segmented" id="output-mode" data-values="project:Project folder,custom:Custom folder"></div>
-      </div>
-      <div class="path-row">
-        <div class="path" id="output-path"></div>
-        <button class="ghost small" id="browse">Browse</button>
-      </div>
-    </section>
+    <h2>Save results to</h2>
+    <div class="segmented" id="output-mode" data-values="project:Project folder,custom:Custom folder"></div>
+    <div class="path-row">
+      <div class="path" id="output-path"></div>
+      <button class="ghost" id="browse">Browse</button>
+    </div>
 
-    <section class="card">
-      <h2>Engine</h2>
-      <div class="field">
-        <label>Content</label>
-        <div class="segmented" id="profile" data-values=":App default,Anime,Human"></div>
-      </div>
-      <div class="field">
-        <label>Model</label>
-        <div class="segmented" id="backend" data-values=":App default,GMFSS,RIFE"></div>
-      </div>
-    </section>
+    <h2>Engine</h2>
+    <div class="row">
+      <label>Content</label>
+      <div class="segmented" id="profile" data-values=":Default,Anime,Human"></div>
+    </div>
+    <div class="row">
+      <label>Model</label>
+      <div class="segmented" id="backend" data-values=":Default,GMFSS,RIFE"></div>
+    </div>
 
-    <section class="card">
-      <h2>Layers</h2>
-      <label class="toggle"><input type="checkbox" id="hide-original"><span></span>Hide the original layer</label>
-      <label class="toggle"><input type="checkbox" id="open-folder"><span></span>Open the output folder when done</label>
-    </section>
+    <h2>Layers</h2>
+    <label class="toggle"><input type="checkbox" id="hide-original"><span></span>Hide the original layer</label>
+    <label class="toggle"><input type="checkbox" id="open-folder"><span></span>Open the output folder when done</label>
 
-    <section class="card note">
-      <p>Scene and held-frame protection, GPU limit and cache follow the Oniflow desktop app. The panel updates together with the app.</p>
-      <button class="ghost" id="open-app">Open Oniflow</button>
-    </section>
+    <p class="note">Scene protection, GPU limit and cache follow the Oniflow app. <button class="text" id="open-app">Open Oniflow</button></p>
   </main>
 
   <script src="main.js"></script>

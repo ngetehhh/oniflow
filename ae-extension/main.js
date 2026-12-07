@@ -226,6 +226,7 @@ function renderSettings() {
   let text = custom && !s.outputFolder ? "Pick a folder…" : outputFolder();
   if (!custom && !(state.selection && state.selection.projectFolder)) text += "  (until the project is saved)";
   $("output-path").textContent = text;
+  $("output-path").title = text;
 }
 
 async function browseFolder() {
@@ -259,8 +260,7 @@ function formatTime(seconds) {
 }
 
 function showTab(name) {
-  for (const tab of document.querySelectorAll(".tab")) tab.classList.toggle("active", tab.dataset.tab === name);
-  document.querySelector(".tabs").classList.toggle("second", name === "settings");
+  $("settings-toggle").classList.toggle("on", name === "settings");
   $("tab-interpolate").classList.toggle("hidden", name !== "interpolate");
   $("tab-settings").classList.toggle("hidden", name !== "settings");
 }
@@ -292,9 +292,18 @@ function usableLayers() {
 }
 
 function describeKind(layer) {
-  if (layer.kind === "footage") return `Video · ${formatFps(layer.fps)} fps · ${formatTime(layer.outPoint - layer.inPoint)}`;
-  if (layer.kind === "render") return `Rendered by AE first · ${formatFps(layer.fps)} fps`;
-  return "Not a video layer · skipped";
+  if (layer.kind === "footage") return `${formatFps(layer.fps)} fps · ${formatTime(layer.outPoint - layer.inPoint)}`;
+  if (layer.kind === "render") return `${formatFps(layer.fps)} fps · AE render`;
+  return "Skipped";
+}
+
+function describeLayer(layer) {
+  if (layer.kind === "footage") return `${layer.name}
+Video, read straight from the file.`;
+  if (layer.kind === "render") return `${layer.name}
+After Effects renders this layer first, then Oniflow interpolates it.`;
+  return `${layer.name}
+Not a video layer, so it is skipped.`;
 }
 
 function renderSelection() {
@@ -305,7 +314,7 @@ function renderSelection() {
   if (!layers.length) {
     const item = document.createElement("li");
     item.className = "empty";
-    item.textContent = state.selection && state.selection.error ? state.selection.error : "Select one or more layers in a composition.";
+    item.textContent = state.selection && state.selection.error ? state.selection.error : "Select layers in a composition.";
     list.appendChild(item);
   }
   for (const layer of layers) {
@@ -313,17 +322,14 @@ function renderSelection() {
     const badge = document.createElement("span");
     badge.className = `badge ${layer.kind}`;
     badge.textContent = layer.kind === "footage" ? "VID" : layer.kind === "render" ? "AE" : "—";
-    const text = document.createElement("div");
-    text.className = "text";
-    const name = document.createElement("div");
+    const name = document.createElement("span");
     name.className = "name";
     name.textContent = layer.name;
-    name.title = layer.name;
-    const kind = document.createElement("div");
+    const kind = document.createElement("span");
     kind.className = layer.kind === "unsupported" ? "kind skip" : "kind";
     kind.textContent = describeKind(layer);
-    text.append(name, kind);
-    item.append(badge, text);
+    item.title = describeLayer(layer);
+    item.append(badge, name, kind);
     list.appendChild(item);
   }
   fillFrameRates();
@@ -343,7 +349,8 @@ function renderSummary() {
   const s = state.settings;
   const app = readAppSettings();
   const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, s.profile || app.default_profile || "Anime", s.backend || app.default_backend || "GMFSS", s.quality];
-  $("summary").textContent = count ? parts.join(" · ") : "";
+  $("interpolate").title = count ? parts.join(" · ") : "";
+  $("controls").classList.toggle("hidden", state.busy);
   $("interpolate").querySelector("span").textContent = count > 1 ? `Interpolate ${count} layers` : "Interpolate";
   $("interpolate").disabled = state.busy || !state.engine || !count;
 }
@@ -404,12 +411,12 @@ function renderJob() {
   $("bar-fill").style.width = `${(fraction * 100).toFixed(1)}%`;
   if (state.busy) {
     $("job-title").textContent = queue.length > 1 && active ? `Layer ${queue.indexOf(active) + 1} of ${queue.length}` : "Interpolating";
-    $("job-step").textContent = active ? active.detail : "";
+    $("job-step").textContent = active && active.detail ? `· ${active.detail}` : "";
     const remaining = remainingSeconds(active);
     $("stat-remaining").textContent = isFinite(remaining) ? `~${formatTime(remaining)}` : "Estimating…";
   } else {
     $("job-title").textContent = state.cancelled ? "Cancelled" : "Finished";
-    $("job-step").textContent = `${queue.filter((item) => item.status === "done").length} of ${queue.length} done`;
+    $("job-step").textContent = `· ${queue.filter((item) => item.status === "done").length} of ${queue.length} done`;
     $("stat-remaining").textContent = "0:00";
   }
   $("stat-elapsed").textContent = formatTime((Date.now() - state.started) / 1000);
@@ -421,32 +428,23 @@ function renderJob() {
 function renderQueue() {
   const list = $("queue");
   list.innerHTML = "";
+  // A single clip already shows everything in the header and bar.
+  list.classList.toggle("hidden", state.queue.length < 2);
   for (const item of state.queue) {
     const li = document.createElement("li");
     const running = RUNNING.includes(item.status);
     li.className = running ? "active" : item.status;
-    const row = document.createElement("div");
-    row.className = "row";
+    li.title = item.error || item.layer.name;
     const icon = document.createElement("span");
     icon.className = "icon";
     icon.textContent = STATUS_ICON[item.status] || "●";
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = item.layer.name;
-    name.title = item.error || item.layer.name;
     const status = document.createElement("span");
     status.className = "state";
     status.textContent = item.status === "interpolating" ? `${item.frames}/${item.total}` : STATUS_TEXT[item.status];
-    row.append(icon, name, status);
-    li.appendChild(row);
-    if (running) {
-      const mini = document.createElement("div");
-      mini.className = "mini";
-      const fill = document.createElement("div");
-      fill.style.width = `${(itemFraction(item) * 100).toFixed(1)}%`;
-      mini.appendChild(fill);
-      li.appendChild(mini);
-    }
+    li.append(icon, name, status);
     list.appendChild(li);
   }
 }
@@ -644,7 +642,8 @@ async function interpolate() {
   }
   clearInterval(state.timer);
   state.busy = false;
-  renderJob();
+  // The message below sums up the run, so the progress box can go.
+  $("job").classList.add("hidden");
   const done = queue.filter((item) => item.status === "done").length;
   const elapsed = formatTime((Date.now() - state.started) / 1000);
   if (done) {
@@ -695,7 +694,7 @@ function start() {
   buildSegmented("output-mode", "outputMode");
   buildSegmented("profile", "profile");
   buildSegmented("backend", "backend");
-  for (const tab of document.querySelectorAll(".tab")) tab.addEventListener("click", () => showTab(tab.dataset.tab));
+  $("settings-toggle").addEventListener("click", () => showTab($("tab-settings").classList.contains("hidden") ? "settings" : "interpolate"));
   $("frame-rate").addEventListener("change", () => {
     state.frameRatePicked = true;
     $("custom-fps").classList.toggle("hidden", $("frame-rate").value !== "custom");
