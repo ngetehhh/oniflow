@@ -6,6 +6,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const childProcess = require("child_process");
+const crypto = require("crypto");
 
 const INSTALL_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B12F8238-E924-4FE2-AC37-01F10A000001}_is1";
 const LOCATION_FILE = "oniflow-location.json";
@@ -52,6 +53,8 @@ const state = {
   rate: 0, // source frames per second the engine gets through, measured on the running clip
   timer: null,
   bgSource: "", // the background file now shown, so sliders do not reload it
+  bake: null, // { key, process } while a background video is being prepared
+  bakeTimer: null,
 };
 
 // ---------- After Effects bridge ----------
@@ -594,6 +597,8 @@ function applyBackground() {
   const root = document.documentElement;
   const media = $("backdrop-media");
   const file = backgroundFile();
+  const video = s.bgMode === "video" && Boolean(file);
+  const baked = video ? bakedVideo(file) : "";
   const source = file ? `${s.bgMode}:${file}` : "";
   // Rebuild the picture/video only when the file changes, not on every slider step.
   if (source !== state.bgSource) {
@@ -601,31 +606,112 @@ function applyBackground() {
     media.innerHTML = "";
     if (file) {
       const element = document.createElement(s.bgMode === "video" ? "video" : "img");
-      element.src = fileUrl(file);
+      element.src = baked || fileUrl(file);
+      element.dataset.source = baked || fileUrl(file);
       if (s.bgMode === "video") Object.assign(element, { autoplay: true, loop: true, muted: true, playsInline: true });
       element.addEventListener("error", () => setMessage(`The background ${s.bgMode} could not be shown:\n${file}`, "error"));
       media.appendChild(element);
     }
   }
+  showVideoSource(baked || (video ? fileUrl(file) : ""));
+  if (video && !baked) scheduleBake(file);
   applyTheme(file ? FROST_THEME : themeFor(s.bgColor || "#080c17"));
   root.style.setProperty("--texture", file ? "none" : textureLayer(s.bgTexture, s.bgColor || "#080c17"));
   const amount = Number(s.bgAmount) || 0;
   document.body.classList.toggle("has-media", Boolean(file));
   document.body.classList.toggle("glass", Boolean(file) && s.bgEffect === "glass");
-  media.style.filter = file && s.bgEffect === "blur" ? `blur(${(amount * 0.4).toFixed(1)}px)` : "";
-  media.style.transform = file && s.bgEffect === "blur" && amount ? "scale(1.08)" : "";
+  document.body.classList.toggle("has-video", video);
+  document.body.classList.toggle("textured", !file && (s.bgTexture || "none") !== "none");
+  // A baked video already carries its blur and darkening; the live filters are only a preview.
+  const live = file && !baked;
+  media.style.filter = live && s.bgEffect === "blur" ? `blur(${(amount * 0.4).toFixed(1)}px)` : "";
+  media.style.transform = live && s.bgEffect === "blur" && amount ? "scale(1.08)" : "";
   // Liquid Glass: the background stays sharp; the panel's surfaces blur and bend what is behind them.
   root.style.setProperty("--glass-blur", `${(2 + amount * 0.18).toFixed(1)}px`);
   $("liquid-glass-map").setAttribute("scale", String(Math.round(amount * 0.6)));
-  $("backdrop-dim").style.opacity = file ? String((Number(s.bgDim) || 0) / 100) : "0";
+  $("backdrop-dim").style.opacity = live ? String((Number(s.bgDim) || 0) / 100) : "0";
   pauseBackgroundVideo();
 }
 
-// A playing video costs GPU time, so it rests while Oniflow interpolates.
+// After Effects copies every frame the panel draws into its own window, so a video with live
+// CSS blur slows After Effects down. Instead ffmpeg prepares the video once: panel-sized, at the
+// video's own frame rate, with the blur and darkening already in it. The panel then only plays it.
+const BAKE_FOLDER = path.join(os.tmpdir(), "oniflow-ae-background");
+const BAKE_HEIGHT = 540;
+const BAKE_SECONDS = 60; // a background loop; longer clips are cut here
+
+function bakeKey(file) {
+  const s = state.settings;
+  const stat = fs.statSync(file);
+  const effect = s.bgEffect === "blur" ? `blur${Number(s.bgAmount) || 0}` : "sharp";
+  return crypto.createHash("sha1")
+    .update([file, stat.size, stat.mtimeMs, effect, Number(s.bgDim) || 0, BAKE_HEIGHT].join("|"))
+    .digest("hex").slice(0, 16);
+}
+
+function bakedVideo(file) {
+  try {
+    const target = path.join(BAKE_FOLDER, `${bakeKey(file)}.webm`);
+    return fs.existsSync(target) ? fileUrl(target) : "";
+  } catch (error) {
+    return "";
+  }
+}
+
+function scheduleBake(file) {
+  clearTimeout(state.bakeTimer);
+  state.bakeTimer = setTimeout(() => bake(file), 700); // wait until the slider rests
+}
+
+function bake(file) {
+  if (!state.engine || !fs.existsSync(file)) return;
+  const key = bakeKey(file);
+  if (state.bake && state.bake.key === key) return;
+  if (state.bake) state.bake.process.kill();
+  const s = state.settings;
+  const keep = (1 - (Number(s.bgDim) || 0) / 100).toFixed(3);
+  const sigma = s.bgEffect === "blur" ? (Number(s.bgAmount) || 0) * 0.4 * 0.6 : 0;
+  const filters = [`scale=-2:'min(${BAKE_HEIGHT},ih)'`, `lutrgb=r=val*${keep}:g=val*${keep}:b=val*${keep}`];
+  if (sigma > 0.3) filters.push(`gblur=sigma=${sigma.toFixed(1)}`);
+  fs.mkdirSync(BAKE_FOLDER, { recursive: true });
+  const target = path.join(BAKE_FOLDER, `${key}.webm`);
+  const partial = path.join(BAKE_FOLDER, `${key}.part.webm`);
+  const child = childProcess.spawn(state.engine.ffmpeg, [
+    "-v", "error", "-y", "-i", file, "-t", String(BAKE_SECONDS), "-an", "-vf", filters.join(","),
+    "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1500k", partial,
+  ], { windowsHide: true, stdio: "ignore" });
+  state.bake = { key, process: child };
+  child.on("close", (code) => {
+    if (state.bake && state.bake.process === child) state.bake = null;
+    if (code !== 0) return fs.rmSync(partial, { force: true });
+    fs.renameSync(partial, target);
+    removeOldBakes(target);
+    applyBackground();
+  });
+}
+
+function removeOldBakes(keep) {
+  for (const name of fs.readdirSync(BAKE_FOLDER)) {
+    const file = path.join(BAKE_FOLDER, name);
+    if (file !== keep && !name.endsWith(".part.webm")) fs.rmSync(file, { force: true });
+  }
+}
+
+// Swap what the video plays without jumping back to its start.
+function showVideoSource(url) {
+  const video = document.querySelector("#backdrop-media video");
+  if (!video || !url || video.dataset.source === url) return;
+  const time = video.currentTime;
+  video.dataset.source = url;
+  video.src = url;
+  video.addEventListener("loadedmetadata", () => { video.currentTime = time % (video.duration || 1); }, { once: true });
+}
+
+// A playing video costs time, so it rests while Oniflow interpolates or the panel is hidden.
 function pauseBackgroundVideo() {
   const video = document.querySelector("#backdrop-media video");
   if (!video) return;
-  if (state.busy) video.pause();
+  if (state.busy || document.hidden) video.pause();
   else video.play().catch(() => {});
 }
 
@@ -855,7 +941,7 @@ function renderSummary() {
 }
 
 async function refreshSelection() {
-  if (state.busy) return;
+  if (state.busy || document.hidden) return; // each check runs a script inside After Effects
   let selection;
   try {
     selection = await evalHost("oni_selection()");
@@ -1235,6 +1321,10 @@ function start() {
   renderSummary();
   refreshSelection();
   setInterval(refreshSelection, 1500);
+  document.addEventListener("visibilitychange", () => {
+    pauseBackgroundVideo();
+    if (!document.hidden) refreshSelection();
+  });
 }
 
 start();

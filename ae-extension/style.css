@@ -16,7 +16,7 @@
   --text: #e6edf7;
   --soft: #b6c2d2;
   --muted: #8392aa;
-  --dim: #56637c;
+  --dim: #6b7891;
   --gradient: linear-gradient(120deg, #6d5dfc, #3b82f6 50%, #22d3ee);
   --danger: #fb7185;
   --ok: #34d399;
@@ -80,6 +80,7 @@ body.has-media:not(.glass) button.ghost,
 body.has-media:not(.glass) button.back {
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
+  background: rgba(10, 12, 16, 0.5); /* dark glass: text stays readable on bright pictures */
 }
 body.has-media select option { background: #1f2024; }
 /* Keep text readable on bright pictures. */
@@ -91,6 +92,41 @@ body.has-media .stats,
 body.has-media #job-step { color: rgba(255, 255, 255, 0.78); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); }
 body.has-media .toggle, body.has-media .page-head strong, body.has-media .selection .name { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); }
 body.has-media .segmented button { color: rgba(255, 255, 255, 0.8); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5); }
+/* A texture draws lines behind the small grey text, so that text gets lighter and a soft shadow. */
+body.textured { --dim: #9aa6bb; --muted: #aeb9cb; }
+body.textured h2,
+body.textured .row > label,
+body.textured .note,
+body.textured .stats,
+body.textured .toggle,
+body.textured .selection li.empty { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.6); }
+/* Over a video nothing is blurred live (After Effects would repaint it every frame): dark glass. */
+body.has-video header,
+body.has-video .selection,
+body.has-video .segmented,
+body.has-video select,
+body.has-video input[type="text"],
+body.has-video .job,
+body.has-video .message,
+body.has-video .path,
+body.has-video button.ghost,
+body.has-video button.back {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: rgba(10, 12, 16, 0.62);
+}
+body.has-video.glass header,
+body.has-video.glass .selection,
+body.has-video.glass .segmented,
+body.has-video.glass select,
+body.has-video.glass input[type="text"],
+body.has-video.glass .job,
+body.has-video.glass .message,
+body.has-video.glass .path,
+body.has-video.glass button.ghost,
+body.has-video.glass button.back {
+  background: linear-gradient(135deg, rgba(40, 46, 58, 0.62), rgba(10, 12, 16, 0.55));
+}
 
 button { font: inherit; cursor: pointer; color: inherit; }
 button:disabled { cursor: default; }
@@ -375,6 +411,7 @@ button.back:hover { color: #fff; border-color: var(--line-hover); }
   padding: 3px 7px;
   border-radius: 6px;
   border: 1px dashed var(--line);
+  background: var(--field);
   color: var(--muted);
   font-size: 10px;
   overflow: hidden;
