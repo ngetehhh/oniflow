@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Oniflow</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <img src="logo.png" alt="">
+    <div class="brand">
+      <strong>ONIFLOW</strong>
+      <span>AI VIDEO INTERPOLATION</span>
+    </div>
+    <span class="engine" id="engine-status">Looking…</span>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>Selected Layers</h2>
+      <ul id="selection" class="selection"><li class="muted">Select a layer in a composition.</li></ul>
+    </section>
+
+    <section class="card">
+      <h2>Frame Interpolation</h2>
+      <div class="row">
+        <div>
+          <label for="frame-rate">Frame Rate</label>
+          <select id="frame-rate"></select>
+        </div>
+        <div>
+          <label for="quality">Quality</label>
+          <select id="quality">
+            <option value="Fast">Fast</option>
+            <option value="Normal">Normal</option>
+            <option value="Quality">Quality</option>
+          </select>
+        </div>
+      </div>
+      <div id="custom-row" class="hidden">
+        <label for="custom-fps">Custom FPS</label>
+        <input id="custom-fps" type="text" value="60" inputmode="decimal">
+      </div>
+      <button id="interpolate" class="primary" disabled>Interpolate</button>
+      <p class="hint">Protection, model and GPU settings come from the Oniflow app.</p>
+    </section>
+
+    <section class="card hidden" id="job">
+      <div class="job-head">
+        <span id="job-title">Working…</span>
+        <button id="cancel" class="ghost">Cancel</button>
+      </div>
+      <div class="bar"><div id="bar-fill"></div></div>
+      <p id="job-detail"></p>
+    </section>
+  </main>
+
+  <p id="message" class="message hidden"></p>
+
+  <script src="main.js"></script>
+</body>
+</html>

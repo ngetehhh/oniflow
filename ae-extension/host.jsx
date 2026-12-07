@@ -1,0 +1,183 @@
+// Oniflow panel: the After Effects side. Every function returns a JSON string.
+
+function oni_quote(text) {
+    return '"' + String(text)
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\r/g, "\\r")
+        .replace(/\n/g, "\\n")
+        .replace(/\t/g, "\\t") + '"';
+}
+
+// ExtendScript has no JSON object, so encode the plain objects the panel needs.
+function oni_json(value) {
+    if (value === null || value === undefined) return "null";
+    if (typeof value === "number") return isFinite(value) ? String(value) : "null";
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (typeof value === "string") return oni_quote(value);
+    var parts = [];
+    if (value instanceof Array) {
+        for (var i = 0; i < value.length; i++) parts.push(oni_json(value[i]));
+        return "[" + parts.join(",") + "]";
+    }
+    for (var key in value) {
+        if (value.hasOwnProperty(key)) parts.push(oni_quote(key) + ":" + oni_json(value[key]));
+    }
+    return "{" + parts.join(",") + "}";
+}
+
+function oni_activeComp() {
+    var comp = app.project.activeItem;
+    return comp && comp instanceof CompItem ? comp : null;
+}
+
+function oni_layerById(comp, id) {
+    for (var i = 1; i <= comp.numLayers; i++) {
+        if (comp.layer(i).id === id) return comp.layer(i);
+    }
+    return null;
+}
+
+// Describe the selected layers. "footage": a video file used as is, interpolated straight
+// from the file. "render": a precomp, or footage with time remapping or stretch, which
+// After Effects renders to a file first.
+function oni_selection() {
+    var comp = oni_activeComp();
+    if (!comp) return oni_json({ error: "Open a composition and select a layer." });
+    var result = {
+        comp: { name: comp.name, fps: comp.frameRate, width: comp.width, height: comp.height },
+        projectFolder: app.project.file ? app.project.file.parent.fsName : "",
+        layers: []
+    };
+    var selected = comp.selectedLayers;
+    for (var i = 0; i < selected.length; i++) {
+        var layer = selected[i];
+        var info = { id: layer.id, name: layer.name, inPoint: layer.inPoint, outPoint: layer.outPoint };
+        var source = layer instanceof AVLayer ? layer.source : null;
+        if (source instanceof CompItem) {
+            info.kind = "render";
+            info.fps = source.frameRate;
+        } else if (source instanceof FootageItem && source.file && source.hasVideo && !source.mainSource.isStill) {
+            info.fps = source.frameRate;
+            var main = source.mainSource;
+            var conformed = main.conformFrameRate && Math.abs(main.conformFrameRate - main.nativeFrameRate) > 0.001;
+            if (layer.timeRemapEnabled || layer.stretch !== 100 || conformed) {
+                info.kind = "render";
+            } else {
+                info.kind = "footage";
+                info.file = source.file.fsName;
+                info.sourceStart = layer.inPoint - layer.startTime;
+            }
+        } else {
+            info.kind = "unsupported";
+        }
+        result.layers.push(info);
+    }
+    return oni_json(result);
+}
+
+function oni_pickTemplate(outputModule) {
+    var wanted = ["Lossless", "High Quality"];
+    for (var w = 0; w < wanted.length; w++) {
+        for (var t = 0; t < outputModule.templates.length; t++) {
+            if (outputModule.templates[t] === wanted[w]) return wanted[w];
+        }
+    }
+    return null;
+}
+
+// Render one layer, with its effects and transform, at the frame rate of its own content.
+// The render covers the layer's in/out range plus one frame so the last in-betweens exist.
+function oni_renderLayer(layerId, outputBase) {
+    var comp = oni_activeComp();
+    if (!comp) return oni_json({ error: "The composition is no longer active." });
+    var layer = oni_layerById(comp, layerId);
+    if (!layer) return oni_json({ error: "The selected layer was not found." });
+    var fps = layer.source && layer.source.frameRate ? layer.source.frameRate : comp.frameRate;
+    var queue = app.project.renderQueue;
+    var frame = 1 / fps;
+    // Room for one frame past the out point, even when the layer ends with the comp.
+    var temp = app.project.items.addComp("Oniflow render - " + layer.name, comp.width, comp.height,
+        comp.pixelAspect, Math.max(comp.duration, layer.outPoint + 2 * frame), fps);
+    var item = null;
+    var states = [];
+    try {
+        layer.copyToComp(temp);
+        var copy = temp.layer(1);
+        copy.enabled = true;
+        copy.parent = null;
+        try { copy.outPoint = layer.outPoint + frame; } catch (ignored) {} // limited by the source's length
+        var start = layer.inPoint;
+        var span = Math.max(copy.outPoint, layer.outPoint) - start;
+        for (var q = 1; q <= queue.numItems; q++) {
+            states.push(queue.item(q).render);
+            if (queue.item(q).status === RQItemStatus.QUEUED) queue.item(q).render = false;
+        }
+        item = queue.items.add(temp);
+        item.timeSpanStart = start;
+        item.timeSpanDuration = span;
+        var module = item.outputModule(1);
+        var template = oni_pickTemplate(module);
+        if (template) module.applyTemplate(template);
+        module.file = new File(outputBase);
+        queue.render();
+        var rendered = module.file.fsName;
+        return oni_json({ file: rendered, fps: fps });
+    } catch (error) {
+        return oni_json({ error: "After Effects could not render the layer: " + error.toString() });
+    } finally {
+        if (item) item.remove();
+        for (var s = 0; s < states.length && s < queue.numItems; s++) {
+            try { queue.item(s + 1).render = states[s]; } catch (ignored) {}
+        }
+        temp.remove();
+        comp.openInViewer(); // rendering switches the timeline to the Render Queue
+    }
+}
+
+function oni_rendersFolder() {
+    for (var i = 1; i <= app.project.numItems; i++) {
+        var item = app.project.item(i);
+        if (item instanceof FolderItem && item.name === "Oniflow Renders") return item;
+    }
+    return app.project.items.addFolder("Oniflow Renders");
+}
+
+// Put the result above the original layer with the same timing and turn the original off.
+// offset: how far before the in point the result's first frame lies (footage clips start
+// on a whole source frame).
+function oni_placeResult(layerId, file, kind, label, offset) {
+    var comp = oni_activeComp();
+    if (!comp) return oni_json({ error: "The composition is no longer active." });
+    var layer = oni_layerById(comp, layerId);
+    if (!layer) return oni_json({ error: "The original layer was not found." });
+    app.beginUndoGroup("Oniflow Interpolate");
+    try {
+        var footage = app.project.importFile(new ImportOptions(new File(file)));
+        footage.parentFolder = oni_rendersFolder();
+        var result;
+        if (kind === "footage") {
+            // A duplicate keeps the layer's transform, masks and effects; only the footage changes.
+            result = layer.duplicate();
+            result.replaceSource(footage, false);
+        } else {
+            result = comp.layers.add(footage);
+            result.moveBefore(layer);
+        }
+        var inPoint = layer.inPoint;
+        var outPoint = layer.outPoint;
+        result.startTime = inPoint - (offset || 0);
+        result.inPoint = inPoint;
+        result.outPoint = Math.min(outPoint, result.startTime + footage.duration);
+        result.name = layer.name + " [Oniflow " + label + "]";
+        if (result.hasAudio) result.audioEnabled = false;
+        layer.enabled = false;
+        result.selected = true;
+        layer.selected = false;
+        return oni_json({ name: result.name });
+    } catch (error) {
+        return oni_json({ error: "The result could not be added: " + error.toString() });
+    } finally {
+        app.endUndoGroup();
+    }
+}

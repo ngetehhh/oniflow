@@ -538,6 +538,76 @@ class ProductTests(unittest.TestCase):
         self.assertIn('".lib"', release)
         self.assertIn('-Filter "__pycache__"', release)
 
+    def test_after_effects_panel_files_match_each_other(self):
+        source = ROOT / "ae-extension"
+        manifest = (source / "CSXS" / "manifest.xml").read_text(encoding="utf-8")
+        self.assertIn(f'ExtensionBundleId="{anime_vfi_gui.AE_EXTENSION_ID}"', manifest)
+        self.assertIn('<Host Name="AEFT"', manifest)
+        self.assertIn("--enable-nodejs", manifest)
+        host = (source / "host.jsx").read_text(encoding="utf-8")
+        panel = (source / "main.js").read_text(encoding="utf-8")
+        for name in ("oni_selection", "oni_renderLayer", "oni_placeResult"):
+            self.assertIn(name, panel)
+            self.assertIn(f"function {name}(", host)
+        self.assertIn("--ae-job", panel)
+        self.assertIn(anime_vfi_gui.AE_LOCATION_FILE, panel)
+        for name in ("index.html", "style.css", "logo.png"):
+            self.assertTrue((source / name).is_file(), name)
+        release = (ROOT / "build_release.ps1").read_text(encoding="utf-8")
+        self.assertIn('"ae-extension"', release)
+
+    def test_after_effects_panel_install_writes_location_and_removes(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"APPDATA": directory}), patch.object(
+            anime_vfi_gui, "_allow_unsigned_cep_panels"
+        ) as allow:
+            legacy = Path(directory) / "Adobe" / "CEP" / "extensions" / anime_vfi_gui.AE_LEGACY_EXTENSION_IDS[0]
+            legacy.mkdir(parents=True)
+            target = anime_vfi_gui.install_ae_extension()
+            self.assertTrue((target / "CSXS" / "manifest.xml").is_file())
+            location = json.loads((target / anime_vfi_gui.AE_LOCATION_FILE).read_text(encoding="utf-8"))
+            self.assertEqual(location["root"], str(anime_vfi_gui.ROOT))
+            self.assertEqual(anime_vfi_gui.ae_extension_installed_version(), anime_vfi_gui.APP_VERSION)
+            self.assertFalse(legacy.exists())
+            if sys.platform == "win32":
+                allow.assert_called_once()
+            anime_vfi_gui.remove_ae_extension()
+            self.assertFalse(target.exists())
+            self.assertEqual(anime_vfi_gui.ae_extension_installed_version(), "")
+
+    def test_engine_setting_arguments_follow_protection_settings(self):
+        settings = dict(anime_vfi_gui.DEFAULT_SETTINGS)
+        arguments = anime_vfi_gui.engine_setting_arguments(settings)
+        self.assertEqual(arguments[arguments.index("--scene-threshold") + 1], "0.12")
+        self.assertEqual(arguments[arguments.index("--static-threshold") + 1], "0.002")
+        self.assertNotIn("--throttle-ms", arguments)
+        self.assertNotIn("--keep-temp", arguments)
+        settings.update(scene_protection=False, held_frame_protection=False, gpu_usage_limit="60%", delete_cache=False)
+        arguments = anime_vfi_gui.engine_setting_arguments(settings)
+        self.assertEqual(arguments[arguments.index("--scene-threshold") + 1], "2.0")
+        self.assertEqual(arguments[arguments.index("--static-threshold") + 1], "-1.0")
+        self.assertEqual(arguments[arguments.index("--throttle-ms") + 1], "15")
+        self.assertIn("--keep-temp", arguments)
+
+    def test_after_effects_job_command_uses_app_settings(self):
+        settings = dict(anime_vfi_gui.DEFAULT_SETTINGS)
+        job = {"input": "in.mkv", "output": "out.mov", "frame_rate": "60fps", "quality": "Quality"}
+        command = anime_vfi_gui.ae_job_command(job, settings, Path("config.json"))
+        self.assertEqual(command[2:5], ["run", "in.mkv", "out.mov"])
+        self.assertEqual(command[command.index("--fps") + 1], "60")
+        self.assertEqual(command[command.index("--scale") + 1], "1.0")
+        self.assertEqual(command[command.index("--mode") + 1], "anime")
+        self.assertEqual(command[command.index("--config") + 1], "config.json")
+        self.assertIn("--scene-threshold", command)
+        command = anime_vfi_gui.ae_job_command({**job, "frame_rate": "3x", "quality": ""}, settings, Path("c.json"))
+        self.assertEqual(command[command.index("--multiplier") + 1], "3")
+        self.assertEqual(command[command.index("--scale") + 1], "0.75")
+
+    def test_after_effects_panel_setting_and_job_entry_point(self):
+        source = inspect.getsource(anime_vfi_gui)
+        self.assertIn("ae_extension_enabled", anime_vfi_gui.DEFAULT_SETTINGS)
+        self.assertIn("AFTER EFFECTS PANEL", source)
+        self.assertIn('"--ae-job"', inspect.getsource(anime_vfi_gui.main))
+
 
 if __name__ == "__main__":
     unittest.main()

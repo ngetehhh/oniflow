@@ -85,6 +85,7 @@ DEFAULT_SETTINGS = {
     "default_interpolation_quality": "Normal",
     "default_output_format": "MP4",
     "default_slow_motion": "Off",
+    "ae_extension_enabled": False,
 }
 APP_VERSION = "0.9.19-beta"
 UPDATE_REQUEST_HEADERS = {
@@ -405,6 +406,230 @@ def frame_rate_arguments(choice: str) -> list[str]:
     return ["--multiplier", choice.removesuffix("x")]
 
 
+UHD_MODES = {"Auto (Recommended)": "auto", "Full Resolution": "full", "Memory Saver": "memory"}
+GPU_THROTTLE_MS = {"100%": 0, "80%": 5, "60%": 15, "40%": 30}
+QUALITY_SCALES = {"Fast": "0.5", "Normal": "0.75", "Quality": "1.0"}
+
+
+def load_settings() -> dict[str, object]:
+    settings = dict(DEFAULT_SETTINGS)
+    source = SETTINGS_PATH if SETTINGS_PATH.exists() else LEGACY_SETTINGS_PATH
+    if source.exists():
+        try:
+            settings.update(json.loads(source.read_text(encoding="utf-8")))
+            if source == LEGACY_SETTINGS_PATH:
+                save_settings_file(settings)
+        except (OSError, json.JSONDecodeError):
+            pass
+    if settings["scene_threshold"] == LEGACY_SCENE_THRESHOLD:
+        # 0.32 was the default for the old plain frame-difference check;
+        # the motion-compensated check uses a different scale.
+        settings["scene_threshold"] = DEFAULT_SETTINGS["scene_threshold"]
+    if settings["default_multiplier"] not in FRAME_RATE_CHOICES:
+        settings["default_multiplier"] = DEFAULT_SETTINGS["default_multiplier"]
+    return settings
+
+
+def save_settings_file(settings: dict[str, object]) -> None:
+    APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    temporary = SETTINGS_PATH.with_suffix(".tmp")
+    temporary.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    temporary.replace(SETTINGS_PATH)
+
+
+def engine_setting_arguments(settings: dict[str, object]) -> list[str]:
+    """Engine options that come from Settings, shared by the app and the After Effects panel."""
+    arguments = ["--uhd-mode", UHD_MODES[str(settings["uhd_mode"])]]
+    throttle_ms = GPU_THROTTLE_MS[str(settings["gpu_usage_limit"])]
+    if throttle_ms:
+        arguments.extend(["--throttle-ms", str(throttle_ms)])
+    arguments.extend(["--scene-threshold", str(settings["scene_threshold"]) if settings["scene_protection"] else "2.0"])
+    arguments.extend(
+        ["--static-threshold", str(settings["static_threshold"]) if settings["held_frame_protection"] else "-1.0"]
+    )
+    if settings["temp_dir"]:
+        arguments.extend(["--temp-dir", str(settings["temp_dir"])])
+    if not settings["delete_cache"]:
+        arguments.append("--keep-temp")
+    return arguments
+
+
+def build_runtime_config(
+    settings: dict[str, object], output_format: str, supported_encoders: list[str], log=None
+) -> dict:
+    config = json.loads(BASE_CONFIG_PATH.read_text(encoding="utf-8"))
+    if not settings["mixed_precision"]:
+        for backend in available_backends(config):
+            for profile in (f"{backend}_anime", f"{backend}_live_action"):
+                if profile not in config:
+                    continue
+                config[profile]["command"] = [
+                    argument for argument in config[profile]["command"] if argument != "--amp"
+                ]
+    codecs = {"AV1": "av1_nvenc", "HEVC": "hevc_nvenc", "H.264": "h264_nvenc"}
+    quality_values = {"High Quality (CQ 14)": 14, "Balanced (CQ 18)": 18, "Small File (CQ 23)": 23}
+    if output_format == "MOV with Alpha":
+        config["encoder"] = {
+            "codec": "prores_ks",
+            "profile": "4444",
+            "pixel_format": "yuva444p10le",
+            "bits_per_mb": 8000,
+        }
+    elif output_format == "MOV":
+        config["encoder"] = {
+            "codec": "prores_ks",
+            "profile": "3",
+            "pixel_format": "yuv422p10le",
+            "bits_per_mb": 8000,
+        }
+    else:
+        selected_codec = str(settings["video_codec"])
+        if supported_encoders and selected_codec not in supported_encoders:
+            fallback = "H.264" if "H.264" in supported_encoders else str(supported_encoders[0])
+            if log:
+                log(f"{selected_codec} is unsupported on this GPU. Using {fallback}.")
+            selected_codec = fallback
+        config["encoder"]["codec"] = codecs[selected_codec]
+        config["encoder"]["cq"] = quality_values[str(settings["quality_value"])]
+        config["encoder"]["pixel_format"] = "p010le" if settings["bit_depth"] == "10-bit" else "yuv420p"
+    config["audio"] = {
+        "mp4_fallback_codec": "aac",
+        "copy_for_mkv": True,
+        "mute": settings["audio_mode"] == "Mute Audio",
+    }
+    config["preserve_metadata"] = settings["preserve_metadata"]
+    config["preserve_subtitles"] = settings["preserve_subtitles"]
+    return config
+
+
+def pipeline_python() -> Path:
+    portable_python = ROOT / "work" / "python-runtime" / "python.exe"
+    bundled_python = ROOT / "work" / "gmfss-venv" / "Scripts" / "python.exe"
+    if portable_python.is_file():
+        return portable_python
+    return bundled_python if bundled_python.is_file() else Path(sys.executable)
+
+
+def pipeline_script() -> Path:
+    return ROOT / ("anime_vfi.pyc" if (ROOT / "anime_vfi.pyc").is_file() else "anime_vfi.py")
+
+
+def engine_environment() -> dict[str, str]:
+    return {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+
+
+# --- After Effects panel -------------------------------------------------------------
+# The panel ships inside the app (ae-extension) and is copied into the user's CEP folder
+# from Settings. It runs jobs through `anime_vfi_gui --ae-job`, so it uses the same
+# settings, license check and engine as the app.
+AE_EXTENSION_ID = "com.oniflow.ae"
+AE_EXTENSION_SOURCE = ROOT / "ae-extension"
+AE_LOCATION_FILE = "oniflow-location.json"
+# Older prototype panels that would show up as a second Oniflow entry in After Effects.
+AE_LEGACY_EXTENSION_IDS = ("com.oniflow.aftereffects.panel", "Oniflow-AE-Extension-0.1.0")
+
+
+def ae_extension_dir() -> Path:
+    app_data = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+    return app_data / "Adobe" / "CEP" / "extensions" / AE_EXTENSION_ID
+
+
+def installed_after_effects() -> list[str]:
+    """After Effects versions found in the registry, e.g. ["After Effects 2025"]."""
+    if sys.platform != "win32":
+        return []
+    import winreg
+
+    found: set[str] = set()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Adobe\After Effects") as key:
+            index = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(key, index)
+                except OSError:
+                    break
+                index += 1
+                major = name.split(".", 1)[0]
+                if major.isdigit() and int(major) >= 22:
+                    found.add(f"After Effects {2000 + int(major)}")
+    except OSError:
+        pass
+    return sorted(found)
+
+
+def ae_extension_installed_version() -> str:
+    try:
+        data = json.loads((ae_extension_dir() / AE_LOCATION_FILE).read_text(encoding="utf-8"))
+        return str(data.get("app_version", ""))
+    except (OSError, json.JSONDecodeError):
+        return ""
+
+
+def _allow_unsigned_cep_panels() -> None:
+    # CEP only loads unsigned panels with PlayerDebugMode; CSXS 9-12 cover After Effects 2019-2026.
+    import winreg
+
+    for version in range(9, 13):
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Adobe\CSXS.{version}") as key:
+            winreg.SetValueEx(key, "PlayerDebugMode", 0, winreg.REG_SZ, "1")
+
+
+def install_ae_extension() -> Path:
+    if not (AE_EXTENSION_SOURCE / "CSXS" / "manifest.xml").is_file():
+        raise RuntimeError("The After Effects panel files are missing from this Oniflow installation.")
+    target = ae_extension_dir()
+    staging = target.with_name(target.name + ".installing")
+    shutil.rmtree(staging, ignore_errors=True)
+    shutil.copytree(AE_EXTENSION_SOURCE, staging)
+    (staging / AE_LOCATION_FILE).write_text(
+        json.dumps({"root": str(ROOT), "app_version": APP_VERSION}, indent=2), encoding="utf-8"
+    )
+    shutil.rmtree(target, ignore_errors=True)
+    staging.replace(target)
+    for legacy in AE_LEGACY_EXTENSION_IDS:
+        shutil.rmtree(target.parent / legacy, ignore_errors=True)
+    if sys.platform == "win32":
+        _allow_unsigned_cep_panels()
+    return target
+
+
+def remove_ae_extension() -> None:
+    shutil.rmtree(ae_extension_dir(), ignore_errors=True)
+
+
+def ae_job_command(job: dict[str, object], settings: dict[str, object], runtime_config: Path) -> list[str]:
+    config = json.loads(BASE_CONFIG_PATH.read_text(encoding="utf-8"))
+    backends = available_backends(config)
+    backend = next(
+        (item for item in backends if backend_label(item) == settings["default_backend"]), backends[0]
+    )
+    return [
+        str(pipeline_python()), str(pipeline_script()), "run", str(job["input"]), str(job["output"]),
+        "--backend", backend,
+        "--mode", "anime" if settings["default_profile"] == "Anime" else "live-action",
+        *frame_rate_arguments(str(job["frame_rate"])),
+        "--scale", QUALITY_SCALES[str(job.get("quality") or settings["default_interpolation_quality"])],
+        "--config", str(runtime_config),
+        *engine_setting_arguments(settings),
+    ]
+
+
+def run_ae_job(job_path: Path) -> int:
+    """Interpolate one clip for the After Effects panel and stream the engine's progress lines."""
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    settings = load_settings()
+    # ProRes 422 HQ: edits smoothly in After Effects and needs no GPU encoder.
+    config = build_runtime_config({**settings, "audio_mode": "Mute Audio"}, "MOV", [])
+    APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    runtime_config = APP_DATA_ROOT / f"ae-runtime-config-{uuid.uuid4().hex}.json"
+    runtime_config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    try:
+        return subprocess.call(ae_job_command(job, settings, runtime_config), cwd=ROOT, env=engine_environment())
+    finally:
+        runtime_config.unlink(missing_ok=True)
+
+
 def build_output_filename(
     stem: str,
     extension: str,
@@ -488,6 +713,7 @@ class AnimeVfiPro:
         self.root.after(100, self._poll_events)
         self.root.after(1000, self._start_gpu_update)
         self.root.after(6000, self._maybe_auto_check_for_updates)
+        self.root.after(3000, self._refresh_ae_extension)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
     def _ensure_offline_license(self) -> None:
@@ -646,10 +872,7 @@ class AnimeVfiPro:
 
     @staticmethod
     def _save_settings_file(settings: dict[str, object]) -> None:
-        APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
-        temporary = SETTINGS_PATH.with_suffix(".tmp")
-        temporary.write_text(json.dumps(settings, indent=2), encoding="utf-8")
-        temporary.replace(SETTINGS_PATH)
+        save_settings_file(settings)
 
     def _lock_window_resize(self) -> None:
         """Disable drag-resizing on Windows while keeping minimize and maximize."""
@@ -1226,6 +1449,7 @@ class AnimeVfiPro:
         toggle("Application", "confirm_exit", "Confirm before closing during processing")
         toggle("Application", "save_logs", "Save process logs")
         toggle("Application", "auto_check_updates", "Check for updates automatically")
+        self._build_ae_extension_card(tab_content["Application"], window)
         creator_card = ctk.CTkFrame(
             tab_content["Application"], fg_color="#111a2e", border_width=1, border_color="#263552"
         )
@@ -1488,22 +1712,7 @@ class AnimeVfiPro:
 
     @staticmethod
     def _load_settings() -> dict[str, object]:
-        settings = dict(DEFAULT_SETTINGS)
-        source = SETTINGS_PATH if SETTINGS_PATH.exists() else LEGACY_SETTINGS_PATH
-        if source.exists():
-            try:
-                settings.update(json.loads(source.read_text(encoding="utf-8")))
-                if source == LEGACY_SETTINGS_PATH:
-                    AnimeVfiPro._save_settings_file(settings)
-            except (OSError, json.JSONDecodeError):
-                pass
-        if settings["scene_threshold"] == LEGACY_SCENE_THRESHOLD:
-            # 0.32 was the default for the old plain frame-difference check;
-            # the motion-compensated check uses a different scale.
-            settings["scene_threshold"] = DEFAULT_SETTINGS["scene_threshold"]
-        if settings["default_multiplier"] not in FRAME_RATE_CHOICES:
-            settings["default_multiplier"] = DEFAULT_SETTINGS["default_multiplier"]
-        return settings
+        return load_settings()
 
     @staticmethod
     def _load_access_state() -> dict[str, object]:
@@ -1960,7 +2169,7 @@ class AnimeVfiPro:
             "slow_motion_factor": (
                 self.slow_motion.get().removesuffix("x") if self.slow_motion.get() != "Off" else "1"
             ),
-            "scale": {"Fast": "0.5", "Normal": "0.75", "Quality": "1.0"}[self.quality.get()],
+            "scale": QUALITY_SCALES[self.quality.get()],
             "runtime_config": runtime_config,
         }
         threading.Thread(target=self._run_queue, args=(output, job_config), daemon=True).start()
@@ -1998,37 +2207,17 @@ class AnimeVfiPro:
                     APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
                     manifest = APP_DATA_ROOT / f"batch-{uuid.uuid4().hex}.json"
                     manifest.write_text(json.dumps(batch_jobs, indent=2), encoding="utf-8")
-                    pipeline = ROOT / ("anime_vfi.pyc" if (ROOT / "anime_vfi.pyc").is_file() else "anime_vfi.py")
+                    pipeline = pipeline_script()
                     command = [
                         str(self._pipeline_python()), str(pipeline), "batch", str(manifest),
                         "--backend", backend,
                         "--mode", mode, *frame_rate_arguments(frame_rate),
                         "--scale", str(job_config["scale"]),
                         "--config", str(runtime_config),
-                        "--uhd-mode",
-                        {
-                            "Auto (Recommended)": "auto",
-                            "Full Resolution": "full",
-                            "Memory Saver": "memory",
-                        }[str(self.settings["uhd_mode"])],
+                        *engine_setting_arguments(self.settings),
                     ]
                     if slow_motion_factor != "1":
                         command.extend(["--slow-motion-factor", slow_motion_factor])
-                    throttle_ms = {"100%": 0, "80%": 5, "60%": 15, "40%": 30}[str(self.settings["gpu_usage_limit"])]
-                    if throttle_ms:
-                        command.extend(["--throttle-ms", str(throttle_ms)])
-                    if self.settings["scene_protection"]:
-                        command.extend(["--scene-threshold", str(self.settings["scene_threshold"])])
-                    else:
-                        command.extend(["--scene-threshold", "2.0"])
-                    if self.settings["held_frame_protection"]:
-                        command.extend(["--static-threshold", str(self.settings["static_threshold"])])
-                    else:
-                        command.extend(["--static-threshold", "-1.0"])
-                    if self.settings["temp_dir"]:
-                        command.extend(["--temp-dir", str(self.settings["temp_dir"])])
-                    if not self.settings["delete_cache"]:
-                        command.append("--keep-temp")
                     self.events.put(("log", f"Starting GMFSS batch interpolation for {total_files} video(s)..."))
                     current_index = 0
                     queue_snapshot[0].status = "Processing"
@@ -2037,7 +2226,7 @@ class AnimeVfiPro:
                     self.process = subprocess.Popen(
                         command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                         text=True, encoding="utf-8", errors="replace", bufsize=1,
-                        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+                        env=engine_environment(),
                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
                     )
                     assert self.process.stdout
@@ -2116,43 +2305,23 @@ class AnimeVfiPro:
                         int(slow_motion_factor),
                     )
                 )
-                pipeline = ROOT / ("anime_vfi.pyc" if (ROOT / "anime_vfi.pyc").is_file() else "anime_vfi.py")
+                pipeline = pipeline_script()
                 command = [
                     str(self._pipeline_python()), str(pipeline), "run", str(item.path), str(output),
                     "--backend", backend,
                     "--mode", mode, *frame_rate_arguments(frame_rate),
                     "--scale", str(job_config["scale"]),
                     "--config", str(runtime_config),
-                    "--uhd-mode",
-                    {
-                        "Auto (Recommended)": "auto",
-                        "Full Resolution": "full",
-                        "Memory Saver": "memory",
-                    }[str(self.settings["uhd_mode"])],
+                    *engine_setting_arguments(self.settings),
                 ]
                 if slow_motion_factor != "1":
                     command.extend(["--slow-motion-factor", slow_motion_factor])
-                throttle_ms = {"100%": 0, "80%": 5, "60%": 15, "40%": 30}[str(self.settings["gpu_usage_limit"])]
-                if throttle_ms:
-                    command.extend(["--throttle-ms", str(throttle_ms)])
-                if self.settings["scene_protection"]:
-                    command.extend(["--scene-threshold", str(self.settings["scene_threshold"])])
-                else:
-                    command.extend(["--scene-threshold", "2.0"])
-                if self.settings["held_frame_protection"]:
-                    command.extend(["--static-threshold", str(self.settings["static_threshold"])])
-                else:
-                    command.extend(["--static-threshold", "-1.0"])
-                if self.settings["temp_dir"]:
-                    command.extend(["--temp-dir", str(self.settings["temp_dir"])])
-                if not self.settings["delete_cache"]:
-                    command.append("--keep-temp")
                 self.events.put(("log", "Starting GMFSS interpolation..."))
                 self.events.put(("status", f"Processing {index + 1}/{total_files}: {item.path.name}"))
                 self.process = subprocess.Popen(
                     command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True, encoding="utf-8", errors="replace", bufsize=1,
-                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+                    env=engine_environment(),
                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
                 )
                 assert self.process.stdout
@@ -2204,55 +2373,87 @@ class AnimeVfiPro:
             self.events.put(("done", failures))
 
     def _write_runtime_config(self) -> Path:
-        config = json.loads(BASE_CONFIG_PATH.read_text(encoding="utf-8"))
-        if not self.settings["mixed_precision"]:
-            for backend in available_backends(config):
-                for profile in (f"{backend}_anime", f"{backend}_live_action"):
-                    if profile not in config:
-                        continue
-                    config[profile]["command"] = [
-                        argument for argument in config[profile]["command"] if argument != "--amp"
-                    ]
-        codecs = {"AV1": "av1_nvenc", "HEVC": "hevc_nvenc", "H.264": "h264_nvenc"}
-        quality_values = {"High Quality (CQ 14)": 14, "Balanced (CQ 18)": 18, "Small File (CQ 23)": 23}
         output_format_value = (
             self.output_format.get() if hasattr(self, "output_format") else str(self.settings["default_output_format"])
         )
-        if output_format_value == "MOV with Alpha":
-            config["encoder"] = {
-                "codec": "prores_ks",
-                "profile": "4444",
-                "pixel_format": "yuva444p10le",
-                "bits_per_mb": 8000,
-            }
-        elif output_format_value == "MOV":
-            config["encoder"] = {
-                "codec": "prores_ks",
-                "profile": "3",
-                "pixel_format": "yuv422p10le",
-                "bits_per_mb": 8000,
-            }
-        else:
-            selected_codec = str(self.settings["video_codec"])
-            supported = self.device_caps.get("encoders", [])
-            if supported and selected_codec not in supported:
-                fallback = "H.264" if "H.264" in supported else str(supported[0])
-                self._log(f"{selected_codec} is unsupported on this GPU. Using {fallback}.")
-                selected_codec = fallback
-            config["encoder"]["codec"] = codecs[selected_codec]
-            config["encoder"]["cq"] = quality_values[str(self.settings["quality_value"])]
-            config["encoder"]["pixel_format"] = "p010le" if self.settings["bit_depth"] == "10-bit" else "yuv420p"
-        config["audio"] = {
-            "mp4_fallback_codec": "aac",
-            "copy_for_mkv": True,
-            "mute": self.settings["audio_mode"] == "Mute Audio",
-        }
-        config["preserve_metadata"] = self.settings["preserve_metadata"]
-        config["preserve_subtitles"] = self.settings["preserve_subtitles"]
+        config = build_runtime_config(
+            self.settings, output_format_value, self.device_caps.get("encoders", []), self._log
+        )
         APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
         path = APP_DATA_ROOT / "runtime-config.json"
         path.write_text(json.dumps(config, indent=2), encoding="utf-8")
         return path
+
+    def _build_ae_extension_card(self, parent: ctk.CTkScrollableFrame, window: ctk.CTkToplevel) -> None:
+        card = ctk.CTkFrame(parent, fg_color="#111a2e", border_width=1, border_color="#263552")
+        card.pack(fill="x", padx=14, pady=(18, 4))
+        ctk.CTkLabel(card, text="AFTER EFFECTS PANEL", font=("Segoe UI", 12, "bold"), text_color="#38bdf8").pack(
+            anchor="w", padx=14, pady=(12, 2)
+        )
+        ctk.CTkLabel(
+            card,
+            text="Interpolate selected layers directly inside After Effects with the Oniflow engine and your "
+            "settings here. After installing, restart After Effects and open Window > Extensions > Oniflow.",
+            text_color="#b6c2d2",
+            wraplength=620,
+            justify="left",
+        ).pack(anchor="w", padx=14, pady=(0, 6))
+        status = ctk.CTkLabel(card, text="", text_color="#94a3b8", anchor="w", justify="left")
+        status.pack(fill="x", padx=14)
+        actions = ctk.CTkFrame(card, fg_color="transparent")
+        actions.pack(fill="x", padx=14, pady=(8, 12))
+        install_button = ctk.CTkButton(actions, text="", width=170)
+        install_button.pack(side="left", padx=(0, 8))
+        remove_button = ctk.CTkButton(actions, text="Remove Panel", width=130, fg_color="#475569")
+
+        def refresh() -> None:
+            versions = installed_after_effects()
+            found = ", ".join(versions) if versions else "After Effects was not found on this PC"
+            installed = ae_extension_installed_version()
+            state = f"Installed (v{installed})" if installed else "Not installed"
+            status.configure(text=f"{state}  |  {found}")
+            install_button.configure(text="Reinstall Panel" if installed else "Install Panel")
+            if installed:
+                remove_button.pack(side="left")
+            else:
+                remove_button.pack_forget()
+
+        def install() -> None:
+            try:
+                target = install_ae_extension()
+            except Exception as exc:
+                messagebox.showerror("After Effects Panel", f"The panel could not be installed.\n\n{exc}", parent=window)
+                return
+            self.settings["ae_extension_enabled"] = True
+            self._save_settings_file(self.settings)
+            self._log(f"After Effects panel installed: {target}")
+            refresh()
+            messagebox.showinfo(
+                "After Effects Panel",
+                "The Oniflow panel is installed.\n\nRestart After Effects, then open Window > Extensions > Oniflow.",
+                parent=window,
+            )
+
+        def remove() -> None:
+            remove_ae_extension()
+            self.settings["ae_extension_enabled"] = False
+            self._save_settings_file(self.settings)
+            self._log("After Effects panel removed.")
+            refresh()
+
+        install_button.configure(command=install)
+        remove_button.configure(command=remove)
+        refresh()
+
+    def _refresh_ae_extension(self) -> None:
+        """Keep an installed panel in step with this Oniflow version after an update."""
+        if not self.settings.get("ae_extension_enabled") or ae_extension_installed_version() == APP_VERSION:
+            return
+        try:
+            install_ae_extension()
+            self._log(f"After Effects panel updated to {APP_VERSION}.")
+        except Exception as exc:
+            self._log(f"After Effects panel update failed: {exc}")
 
     def _maybe_auto_check_for_updates(self) -> None:
         if not self.settings.get("auto_check_updates", True):
@@ -2453,11 +2654,7 @@ try {
 
     @staticmethod
     def _pipeline_python() -> Path:
-        portable_python = ROOT / "work" / "python-runtime" / "python.exe"
-        bundled_python = ROOT / "work" / "gmfss-venv" / "Scripts" / "python.exe"
-        if portable_python.is_file():
-            return portable_python
-        return bundled_python if bundled_python.is_file() else Path(sys.executable)
+        return pipeline_python()
 
     def cancel(self) -> None:
         self.cancelled = True
@@ -2672,6 +2869,8 @@ try {
 
 
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--ae-job":
+        sys.exit(run_ae_job(Path(sys.argv[2])))
     root = CTkDnD()
     AnimeVfiPro(root)
     root.mainloop()

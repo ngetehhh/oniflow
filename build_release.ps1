@@ -164,6 +164,10 @@ New-Item -ItemType Directory -Force (Join-Path $ReleaseRoot "assets") | Out-Null
 Copy-Item -Force (Join-Path $Root "assets\oniflow-logo.png") (Join-Path $ReleaseRoot "assets\oniflow-logo.png")
 Copy-Item -Force (Join-Path $Root "assets\oniflow.ico") (Join-Path $ReleaseRoot "assets\oniflow.ico")
 Copy-Item -Force (Join-Path $Root "assets\offline-license-public.json") (Join-Path $ReleaseRoot "assets\offline-license-public.json")
+# After Effects panel: Settings > Application copies it into the user's CEP folder.
+$ReleaseExtension = Join-Path $ReleaseRoot "ae-extension"
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ReleaseExtension
+Copy-Item -Recurse -Force (Join-Path $Root "ae-extension") $ReleaseExtension
 $ReleaseConfigPath = Join-Path $ReleaseRoot "config.json"
 $ReleaseConfig = Get-Content $ReleaseConfigPath -Raw | ConvertFrom-Json
 foreach ($Profile in @("gmfss_anime", "gmfss_live_action")) {

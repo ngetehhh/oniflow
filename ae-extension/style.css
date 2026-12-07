@@ -1,0 +1,163 @@
+/* Oniflow look (same palette as the desktop app), sized for a narrow After Effects panel. */
+:root {
+  --bg: #090d18;
+  --header: #101728;
+  --card: #111a2e;
+  --field: #162238;
+  --line: #263552;
+  --text: #e2e8f0;
+  --soft: #b6c2d2;
+  --muted: #94a3b8;
+  --dim: #64748b;
+  --cyan: #38bdf8;
+  --accent: #287bb5;
+  --accent-hover: #3292d0;
+  --danger: #f87171;
+  --ok: #4ade80;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 12px/1.45 "Segoe UI", system-ui, sans-serif;
+}
+
+body { padding-bottom: 10px; }
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  background: var(--header);
+  border-bottom: 1px solid #18243a;
+}
+
+header img { width: 26px; height: 26px; }
+.brand { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
+.brand strong { font-size: 14px; letter-spacing: 0.06em; color: #f8fafc; }
+.brand span { font-size: 9px; font-weight: 700; letter-spacing: 0.1em; color: var(--cyan); }
+.engine {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #1b2940;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.engine.bad { background: #3b1620; color: var(--danger); }
+
+main { padding: 10px 10px 0; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--cyan);
+}
+h2::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--cyan); }
+
+label { display: block; margin: 8px 0 3px; color: var(--muted); font-size: 11px; }
+
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+select, input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--field);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+}
+select:hover, input:hover { border-color: #33476b; }
+select:focus, input:focus { outline: none; border-color: var(--accent); }
+option { background: var(--field); }
+
+button { font: inherit; cursor: pointer; }
+
+button.primary {
+  width: 100%;
+  height: 34px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+button:disabled { opacity: 0.4; cursor: default; }
+
+button.ghost {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #1b2940;
+  color: var(--text);
+}
+button.ghost:hover:not(:disabled) { background: #273b59; }
+
+.selection { list-style: none; margin: 0; padding: 0; }
+.selection li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid #1b2940;
+}
+.selection li:last-child { border-bottom: 0; }
+.selection .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.selection .dot.render { background: #a78bfa; }
+.selection .dot.skip { background: var(--dim); }
+.selection .text { min-width: 0; }
+.selection .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.selection .kind { color: var(--dim); font-size: 10px; }
+.selection .kind.skip { color: var(--danger); }
+
+.muted { color: var(--dim); }
+.hint { margin: 8px 0 0; color: var(--dim); font-size: 10px; text-align: center; }
+
+.job-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+#job-title { font-weight: 600; }
+.bar { height: 6px; margin: 9px 0 6px; background: #1b2940; border-radius: 3px; overflow: hidden; }
+#bar-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--cyan)); transition: width 0.3s; }
+#job-detail { margin: 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+
+.message {
+  margin: 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--soft);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message.error { border-color: #7f1d1d; color: #fecaca; background: #1f1016; }
+.message.ok { border-color: #166534; color: #bbf7d0; background: #0d1f17; }
+
+.hidden { display: none !important; }
