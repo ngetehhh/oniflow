@@ -9,12 +9,16 @@ const childProcess = require("child_process");
 
 const INSTALL_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B12F8238-E924-4FE2-AC37-01F10A000001}_is1";
 const LOCATION_FILE = "oniflow-location.json";
+const DOWNLOAD_URL = "https://github.com/ngetehhh/oniflow/releases";
 const MULTIPLIERS = ["2x", "4x", "6x", "8x", "10x"];
 const QUALITIES = ["Fast", "Normal", "Quality"];
 const PROGRESS_RE = /VFI_PROGRESS\s+(\d+)\s+(\d+)/;
 const DATA_FOLDER = path.join(process.env.LOCALAPPDATA || os.homedir(), "Oniflow");
 const PANEL_SETTINGS_FILE = path.join(DATA_FOLDER, "ae_panel_settings.json");
+// Every choice made in the panel is saved here and becomes the default next time.
 const DEFAULT_PANEL_SETTINGS = {
+  frameRate: "comp",
+  customFps: "60",
   quality: "",
   outputMode: "project",
   outputFolder: "",
@@ -267,7 +271,6 @@ function showTab(name) {
 
 function fillFrameRates() {
   const select = $("frame-rate");
-  const previous = select.value;
   const compFps = state.selection && state.selection.comp ? state.selection.comp.fps : null;
   const options = [];
   if (compFps) options.push(["comp", `Match comp (${formatFps(compFps)} fps)`]);
@@ -280,9 +283,9 @@ function fillFrameRates() {
     option.textContent = label;
     select.appendChild(option);
   }
-  // Follow the comp until the user picks a frame rate themselves.
-  const keep = state.frameRatePicked && options.some(([value]) => value === previous);
-  select.value = keep ? previous : options[0][0];
+  // The saved choice; "Match comp" falls back to the first option while no comp is open.
+  const saved = state.settings.frameRate;
+  select.value = options.some(([value]) => value === saved) ? saved : options[0][0];
   $("custom-fps").classList.toggle("hidden", select.value !== "custom");
 }
 
@@ -669,6 +672,22 @@ function cancel() {
   }
 }
 
+// The panel only drives the Oniflow app (engine, models, license), so without the app it
+// explains how to get it instead of showing controls that cannot work.
+function showMissingApp() {
+  $("tab-interpolate").classList.add("hidden");
+  $("tab-settings").classList.add("hidden");
+  $("settings-toggle").classList.add("hidden");
+  $("missing").classList.remove("hidden");
+  $("get-oniflow").addEventListener("click", () => {
+    childProcess.spawn("explorer", [DOWNLOAD_URL], { detached: true, stdio: "ignore" }).unref();
+  });
+  $("check-again").addEventListener("click", () => {
+    if (findEngine()) location.reload();
+    else $("missing-hint").textContent = "Still not found. Finish installing Oniflow, then try again.";
+  });
+}
+
 function openApp() {
   if (!state.engine || !state.engine.launcher) return;
   childProcess.spawn(state.engine.launcher, [], { cwd: state.engine.root, detached: true, stdio: "ignore" }).unref();
@@ -686,7 +705,8 @@ function start() {
   } else {
     status.querySelector("b").textContent = "Not connected";
     status.classList.add("bad");
-    setMessage("Oniflow was not found. Install Oniflow, then turn on Settings > Application > After Effects Panel.", "error");
+    showMissingApp();
+    return;
   }
   $("open-app").classList.toggle("hidden", !(state.engine && state.engine.launcher));
   loadPanelSettings();
@@ -696,11 +716,11 @@ function start() {
   buildSegmented("backend", "backend");
   $("settings-toggle").addEventListener("click", () => showTab($("tab-settings").classList.contains("hidden") ? "settings" : "interpolate"));
   $("frame-rate").addEventListener("change", () => {
-    state.frameRatePicked = true;
     $("custom-fps").classList.toggle("hidden", $("frame-rate").value !== "custom");
-    renderSummary();
+    setSetting("frameRate", $("frame-rate").value);
   });
-  $("custom-fps").addEventListener("input", renderSummary);
+  $("custom-fps").value = state.settings.customFps;
+  $("custom-fps").addEventListener("input", () => setSetting("customFps", $("custom-fps").value.trim()));
   $("hide-original").addEventListener("change", (event) => setSetting("hideOriginal", event.target.checked));
   $("open-folder").addEventListener("change", (event) => setSetting("openFolder", event.target.checked));
   $("browse").addEventListener("click", browseFolder);

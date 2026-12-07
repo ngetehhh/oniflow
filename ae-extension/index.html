@@ -15,6 +15,18 @@
     </button>
   </header>
 
+  <main id="missing" class="page missing hidden">
+    <h3>Oniflow is not installed</h3>
+    <p>This panel uses the Oniflow app on this PC to interpolate, so the app must be installed too.</p>
+    <ol>
+      <li>Download and install Oniflow.</li>
+      <li>Click <b>Check again</b>.</li>
+    </ol>
+    <p class="small">Tip: in Oniflow, Settings &gt; Application &gt; After Effects panel keeps this panel updated with the app.</p>
+    <button id="get-oniflow" class="primary"><span>Get Oniflow</span></button>
+    <div class="missing-row"><button id="check-again" class="text">Check again</button><span id="missing-hint"></span></div>
+  </main>
+
   <main id="tab-interpolate" class="page">
     <div class="head"><h2>Layers</h2><span class="count" id="layer-count">0</span></div>
     <ul id="selection" class="selection"><li class="empty">Select layers in a composition.</li></ul>

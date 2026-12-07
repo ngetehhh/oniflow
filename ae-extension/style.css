@@ -329,6 +329,15 @@ button.text:disabled { opacity: 0.4; }
 .note { margin: 10px 0 0; color: var(--dim); font-size: 10px; }
 .note button { font-size: 10px; }
 
+/* ---------- Oniflow missing ---------- */
+
+.missing h3 { margin: 4px 0 5px; font-size: 12px; }
+.missing p { margin: 0 0 7px; color: var(--muted); }
+.missing ol { margin: 0; padding-left: 16px; color: var(--soft); }
+.missing li + li { margin-top: 3px; }
+.missing p.small { margin: 7px 0 0; color: var(--dim); font-size: 10px; }
+.missing-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 10px; }
+
 ::-webkit-scrollbar { width: 5px; }
 ::-webkit-scrollbar-thumb { background: #22314f; border-radius: 3px; }
 
