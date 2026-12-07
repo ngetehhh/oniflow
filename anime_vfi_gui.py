@@ -586,6 +586,7 @@ def apply_theme_tree(widget, mapping: dict[str, str]) -> None:
 
 THEME_ALL_COLORS = frozenset(THEME_SURFACES) | {
     "#287bb5", "#3292d0", "#1d5f8c", "#1f6aa5", "#144870", "#2563eb", "#1d4ed8", "#38bdf8", "#dbeafe",
+    "#64748b",
 }
 
 
@@ -599,6 +600,22 @@ BACKDROP_KEY = "#010203"  # never used by a widget; these pixels show the backdr
 BACKDROP_TEXTURES = ("none", "grunge", "contour", "crystal")
 BACKDROP_EFFECTS = ("none", "blur", "glass")
 MEDIA_THEME_COLOR = THEME_PRESETS["Graphite"][0]  # pictures come in every colour: stay neutral
+
+
+def media_theme_map() -> dict[str, str]:
+    """Colours over a picture or video: neutral like Graphite, but the panels are darker glass and
+    the small labels lighter, so text stays readable over bright pictures."""
+    mapping = theme_color_map(MEDIA_THEME_COLOR)
+    for old in THEME_SURFACES:
+        mapping[old] = mix_color(mapping[old], "#000000", 0.4)
+    accent = "#6f7b8e"  # the selected choice stands out clearly from the dark glass
+    mapping.update({
+        "#287bb5": accent, "#1f6aa5": accent, "#2563eb": accent,
+        "#3292d0": mix_color(accent, "#ffffff", 0.15),
+        "#1d4ed8": mix_color(accent, "#000000", 0.15),
+        "#64748b": "#a3acba",
+    })
+    return mapping
 
 
 def backdrop_file(settings: dict[str, object]) -> str:
@@ -811,8 +828,10 @@ class DropZone(tkinter.Canvas):
         self.colors = {"outside": "#090d18", "panel": "#111a2e", "accent": "#2563eb", "title": "#e2e8f0",
                        "hint": "#64748b"}
         self.hover = False
-        self.border: tuple[int, int] | None = None
-        self.bind("<Configure>", lambda _event: self._layout())
+        self.border: int | None = None
+        self.frames: tuple = ()
+        self._pending_layout = None
+        self.bind("<Configure>", lambda _event: self._schedule_layout())
         self.bind("<Enter>", lambda _event: self._set_hover(True))
         self.bind("<Leave>", lambda _event: self._set_hover(False))
 
@@ -822,70 +841,72 @@ class DropZone(tkinter.Canvas):
                        "title": "#e2e8f0", "hint": "#64748b"}
         self._layout()
 
+    def _schedule_layout(self) -> None:
+        """Redraw once the size settles, not on every step of a window resize."""
+        if self._pending_layout:
+            self.after_cancel(self._pending_layout)
+        self._pending_layout = self.after(40, self._layout)
+
     def _set_hover(self, hover: bool) -> None:
         self.hover = hover
         self._paint()
 
-    def _rounded_path(self, inset: float, radius: float) -> list[tuple[float, float, float]]:
-        """Points along a rounded rectangle, clockwise from the top-left: (x, y, share of the way
-        round). Straight sides get a point every ~20 px, each corner eight, so corners stay round."""
-        import math
+    def _frame(self, width: int, height: int, hover: bool):
+        """The panel and its glowing border, drawn 4x larger and scaled down so every corner is a
+        smooth, true quarter circle. Over a window background (the colour key) the outer edge stays
+        hard, because a half-blended pixel would show as a dark fringe."""
+        from PIL import ImageDraw, ImageFilter, ImageTk
 
-        width, height = self.winfo_width(), self.winfo_height()
-        left, top, right, bottom = inset, inset, width - inset, height - inset
-        radius = max(1.0, min(radius, (right - left) / 2, (bottom - top) / 2))
-        corners = [(right - radius, top + radius, -math.pi / 2), (right - radius, bottom - radius, 0.0),
-                   (left + radius, bottom - radius, math.pi / 2), (left + radius, top + radius, math.pi)]
-        starts = [(left + radius, top), (right, top + radius), (right - radius, bottom), (left, bottom - radius)]
-        ends = [(right - radius, top), (right, bottom - radius), (left + radius, bottom), (left, top + radius)]
-        points: list[tuple[float, float]] = []
-        for side in range(4):
-            (x0, y0), (x1, y1) = starts[side], ends[side]
-            steps = max(1, round(math.hypot(x1 - x0, y1 - y0) / (20 * self.scale)))
-            points += [(x0 + (x1 - x0) * k / steps, y0 + (y1 - y0) * k / steps) for k in range(steps)]
-            cx, cy, start = corners[side]
-            points += [(cx + radius * math.cos(start + math.pi / 2 * k / 8),
-                        cy + radius * math.sin(start + math.pi / 2 * k / 8)) for k in range(8)]
-        lengths = [0.0]
-        for index in range(1, len(points) + 1):
-            (xa, ya), (xb, yb) = points[index - 1], points[index % len(points)]
-            lengths.append(lengths[-1] + math.hypot(xb - xa, yb - ya))
-        total = lengths[-1] or 1.0
-        return [(x, y, lengths[index] / total) for index, (x, y) in enumerate(points)]
+        big, scale = 4, self.scale
+        size = (width * big, height * big)
+        panel, accent, outside = self.colors["panel"], self.colors["accent"], self.colors["outside"]
+        level = 0.85 if hover else 0.6
+
+        def ring(inset: float, radius: float, line: float, color: str):
+            layer = Image.new("RGBA", size, (0, 0, 0, 0))
+            grow = line * big / 2
+            box = [inset * big - grow, inset * big - grow, size[0] - inset * big + grow - 1,
+                   size[1] - inset * big + grow - 1]
+            ImageDraw.Draw(layer).rounded_rectangle(box, radius=radius * big + grow, outline=color,
+                                                    width=max(1, round(line * big)))
+            return layer
+
+        image = Image.new("RGBA", size, (0, 0, 0, 0))
+        ImageDraw.Draw(image).rounded_rectangle([0, 0, size[0] - 1, size[1] - 1], radius=12 * scale * big,
+                                                fill=panel)
+        glow = ring(4 * scale, 10 * scale, 6 * scale, mix_color(panel, accent, level * 0.45))
+        glow = glow.filter(ImageFilter.GaussianBlur(2.5 * scale * big))
+        image.alpha_composite(Image.composite(glow, Image.new("RGBA", size, (0, 0, 0, 0)), image.getchannel("A")))
+        image.alpha_composite(ring(4 * scale, 10 * scale, 1.4 * scale, mix_color(panel, accent, level)))
+        image = image.resize((width, height), Image.LANCZOS)
+        if outside == BACKDROP_KEY:
+            alpha = image.getchannel("A").point(lambda value: 255 if value >= 128 else 0)
+            image.putalpha(alpha)
+        result = Image.new("RGBA", (width, height), outside)
+        result.alpha_composite(image)
+        return ImageTk.PhotoImage(result.convert("RGB"))
 
     def _layout(self) -> None:
-        if self.winfo_width() < 20:
+        width, height = self.winfo_width(), self.winfo_height()
+        if width < 20:
             return
         self.delete("all")
-        self.painted = {}
         self.configure(bg=self.colors["outside"])
         scale = self.scale
-        outline = self._rounded_path(0.5, 12 * scale)
-        self.create_polygon(*[value for x, y, _ in outline for value in (x, y)], fill=self.colors["panel"], outline="")
-        # The border sits a little inside, so its glow stays on the panel.
-        path = [value for x, y, _ in self._rounded_path(4 * scale, 10 * scale) for value in (x, y)]
-        path += path[:2]
-        glow = self.create_line(*path, width=6 * scale, joinstyle="round", fill=self.colors["panel"])
-        core = self.create_line(*path, width=1.4 * scale, joinstyle="round", fill=self.colors["panel"])
-        self.border = (glow, core)
-        middle = self.winfo_height() / 2
-        compact = self.winfo_height() < 90 * scale
-        self.create_text(self.winfo_width() / 2, middle - (11 if compact else 13) * scale,
+        self.frames = (self._frame(width, height, False), self._frame(width, height, True))
+        self.border = self.create_image(0, 0, anchor="nw", image=self.frames[self.hover])
+        middle = height / 2
+        compact = height < 90 * scale
+        self.create_text(width / 2, middle - (11 if compact else 13) * scale,
                          text="DROP VIDEO OR FOLDER HERE", fill=self.colors["title"],
                          font=("Segoe UI", -round(18 * scale), "bold"))
-        self.create_text(self.winfo_width() / 2, middle + (14 if compact else 17) * scale,
+        self.create_text(width / 2, middle + (14 if compact else 17) * scale,
                          text="Supports MKV, MP4, MOV, WebM, AVI, TS", fill=self.colors["hint"],
                          font=("Segoe UI", -round(12 * scale)))
-        self._paint()
 
     def _paint(self) -> None:
-        if not self.border:
-            return
-        panel, accent = self.colors["panel"], self.colors["accent"]
-        glow, core = self.border
-        level = 0.85 if self.hover else 0.6
-        self.itemconfigure(core, fill=mix_color(panel, accent, level))
-        self.itemconfigure(glow, fill=mix_color(panel, accent, level * 0.3))
+        if self.border:
+            self.itemconfigure(self.border, image=self.frames[self.hover])
 
 
 class Backdrop:
@@ -1567,8 +1588,9 @@ class AnimeVfiPro:
         if widget is None or not widget.winfo_exists():
             return
         media = self.settings.get("bg_mode") in ("image", "video") and backdrop_active(self.settings)
-        color = MEDIA_THEME_COLOR if media else str(self.settings.get("theme_color", DEFAULT_THEME_COLOR))
-        mapping = theme_color_map(color)
+        mapping = media_theme_map() if media else theme_color_map(
+            str(self.settings.get("theme_color", DEFAULT_THEME_COLOR))
+        )
         if widget.winfo_toplevel() is self.root and backdrop_active(self.settings):
             # The main window's own background turns see-through to show the backdrop window.
             mapping = {**mapping, "#090d18": BACKDROP_KEY}
@@ -1576,6 +1598,29 @@ class AnimeVfiPro:
         drop = getattr(self, "drop", None)
         if isinstance(drop, DropZone) and widget.winfo_toplevel() is self.root:
             drop.set_colors(mapping)
+
+    def _restyle(self, widget, **colors: str) -> None:
+        """Change a widget's Oniflow colours; the current theme then recolours them like the rest."""
+        widget._oniflow_theme_base = {**(getattr(widget, "_oniflow_theme_base", None) or {}), **colors}
+        applied = dict(getattr(widget, "_oniflow_theme_applied", None) or {})
+        widget._oniflow_theme_applied = {**applied, **{option: None for option in colors}}  # force a repaint
+        self._apply_theme(widget)
+
+    def _light_progress(self, lit: bool) -> None:
+        """The bar's fill shows only once there is progress, so an idle bar is a plain track."""
+        self._restyle(self.progress, progress_color="#38bdf8" if lit else "#162238")
+
+    def _set_job_running(self, running: bool) -> None:
+        """Pause and Stop show their colours only while a job runs; idle they stay muted."""
+        self.start_button.configure(state="disabled" if running else "normal")
+        self.cancel_button.configure(state="normal" if running else "disabled")
+        self.pause_button.configure(state="normal" if running else "disabled", text="Pause")
+        if running:
+            self._restyle(self.pause_button, fg_color="#92400e", hover_color="#b45309")
+            self._restyle(self.cancel_button, fg_color="#7f1d1d", hover_color="#991b1b")
+        else:
+            for button in (self.pause_button, self.cancel_button):
+                self._restyle(button, fg_color="#1b2940", hover_color="#273449")
 
     def _apply_appearance(self, *windows: object) -> None:
         """Recolour the open windows and redraw the background after an Appearance change."""
@@ -1676,23 +1721,23 @@ class AnimeVfiPro:
             side="left", padx=(0, 8) if logo_path.is_file() else (26, 8), pady=20
         )
         ctk.CTkLabel(
-            header, text=f"v{APP_VERSION}", font=("Segoe UI", 11, "bold"), text_color="#64748b"
-        ).pack(
-            side="left", padx=(0, 22), pady=27
-        )
+            header, text=f"v{APP_VERSION}", font=("Segoe UI", 10, "bold"), text_color="#94a3b8",
+            fg_color="#1b2940", corner_radius=8, height=20, padx=8,
+        ).pack(side="left", padx=(2, 28))
         ctk.CTkLabel(
             header, text="AI VIDEO INTERPOLATION", font=("Segoe UI", 11, "bold"), text_color="#38bdf8"
-        ).pack(side="left", pady=27)
+        ).pack(side="left")
         creator_link = ctk.CTkLabel(
-            header, text="by Oniven", font=("Segoe UI", 11, "bold"), text_color="#94a3b8", cursor="hand2"
+            header, text="by Oniven", font=("Segoe UI", 11), text_color="#94a3b8", cursor="hand2"
         )
-        creator_link.pack(side="left", padx=(12, 0), pady=27)
+        creator_link.pack(side="left", padx=(10, 0))
         creator_link.bind("<Button-1>", lambda _event: webbrowser.open("https://www.instagram.com/oniven.tt/"))
         ctk.CTkLabel(header, textvariable=self.gpu, font=("Segoe UI", 12), text_color="#94a3b8").pack(
             side="right", padx=26
         )
         ctk.CTkButton(
-            header, text="Settings", width=92, fg_color="#273449", hover_color="#334155", command=self.open_settings
+            header, text="\u2699  Settings", width=104, fg_color="#273449", hover_color="#334155",
+            command=self.open_settings
         ).pack(side="right")
         if ACCESS_FEATURE_ENABLED:
             ctk.CTkButton(
@@ -1709,8 +1754,8 @@ class AnimeVfiPro:
         body = ctk.CTkFrame(shell, fg_color="#090d18", corner_radius=0)
         body.grid(row=1, column=0, sticky="nsew", padx=20, pady=14)
         self.body = body
-        body.grid_columnconfigure(0, weight=7)
-        body.grid_columnconfigure(1, weight=3)
+        body.grid_columnconfigure(0, weight=1)
+        body.grid_columnconfigure(1, weight=4)
         body.grid_rowconfigure(1, weight=3, minsize=220 if self.compact_layout else 270)
         body.grid_rowconfigure(2, weight=1, minsize=95 if self.compact_layout else 105)
 
@@ -1802,12 +1847,11 @@ class AnimeVfiPro:
         bottom.pack_propagate(False)
         self.progress = ctk.CTkProgressBar(
             bottom,
-            height=12,
-            corner_radius=6,
+            height=6,
+            corner_radius=3,
             fg_color="#162238",
             progress_color="#38bdf8",
-            border_width=1,
-            border_color="#263552",
+            border_width=0,
         )
         self.progress.set(0)
         self.progress.pack(fill="x", padx=22, pady=(14, 5))
@@ -1833,7 +1877,10 @@ class AnimeVfiPro:
             controls, text="START INTERPOLATION", width=210, fg_color="#2563eb", hover_color="#1d4ed8", command=self.start
         )
         self.start_button.pack(side="right", padx=8)
+        self._render_queue()
         self._apply_theme(self.root)
+        self._set_job_running(False)
+        self._light_progress(False)
 
     def _settings(self, parent: ctk.CTkFrame) -> None:
         ctk.CTkLabel(parent, text="JOB CONFIGURATION", font=("Segoe UI", 14, "bold"), text_color="#f8fafc").pack(
@@ -1936,14 +1983,30 @@ class AnimeVfiPro:
         )
         output_row = ctk.CTkFrame(directory_field, fg_color="transparent")
         output_row.pack(fill="x", padx=8)
-        ctk.CTkEntry(
+        output_entry = ctk.CTkEntry(
             output_row,
             textvariable=self.output_dir,
             fg_color="#162238",
             border_color="#263552",
             text_color="#e2e8f0",
-        ).pack(side="left", fill="x", expand=True)
-        ctk.CTkButton(output_row, text="...", width=38, command=self.choose_output).pack(side="left", padx=(7, 0))
+        )
+        output_entry.pack(side="left", fill="x", expand=True)
+        # CustomTkinter hides placeholder text on an entry with a variable, so the hint is a label on top.
+        hint = ctk.CTkLabel(output_entry, text="Same folder as the video", text_color="#64748b",
+                            fg_color="#162238", height=18, cursor="xterm")
+        hint.bind("<Button-1>", lambda _event: output_entry.focus_set())
+
+        def show_hint(*_args) -> None:
+            if self.output_dir.get() or self.root.focus_get() is output_entry._entry:
+                hint.place_forget()
+            else:
+                hint.place(x=8, rely=0.5, anchor="w")
+
+        self.output_dir.trace_add("write", show_hint)
+        output_entry._entry.bind("<FocusIn>", show_hint, add="+")
+        output_entry._entry.bind("<FocusOut>", lambda _event: self.root.after(1, show_hint), add="+")
+        show_hint()
+        ctk.CTkButton(output_row, text="Browse", width=70, command=self.choose_output).pack(side="left", padx=(7, 0))
 
     def open_settings(self) -> None:
         window = ctk.CTkToplevel(self.root)
@@ -2756,8 +2819,15 @@ class AnimeVfiPro:
     def _render_queue(self) -> None:
         for child in self.queue_box.winfo_children():
             child.destroy()
+        scrollbar = getattr(self.queue_box, "_scrollbar", None)
         if not self.items:
-            ctk.CTkLabel(self.queue_box, text="No videos added", text_color="#475569").pack(side="left", padx=16)
+            ctk.CTkLabel(
+                self.queue_box, text="No videos yet. Drop one above or click Add Video.", text_color="#64748b"
+            ).pack(side="left", padx=16)
+            if scrollbar is not None:
+                scrollbar.grid_remove()
+        elif scrollbar is not None:
+            scrollbar.grid()
         for item in self.items:
             row = ctk.CTkFrame(self.queue_box, fg_color="#111a2e", width=280, height=48)
             row.pack(side="left", fill="y", padx=(0, 8))
@@ -2951,9 +3021,7 @@ class AnimeVfiPro:
         for item in self.items:
             item.status = "Queued"
         self._render_process_status()
-        self.start_button.configure(state="disabled")
-        self.cancel_button.configure(state="normal")
-        self.pause_button.configure(state="normal", text="Pause")
+        self._set_job_running(True)
         job_config = {
             "backend": next(
                 (backend for backend, label in self.backend_labels.items() if label == self.model_name.get()),
@@ -3730,6 +3798,7 @@ try {
             elif kind == "progress":
                 value = float(payload)
                 self.progress.set(value)
+                self._light_progress(value > 0)
                 self.progress_text.set(f"{value * 100:.1f}%")
                 elapsed = time.monotonic() - self.started_at
                 remaining = elapsed * (1 - value) / value if value > 0 else 0
@@ -3741,6 +3810,7 @@ try {
                     total_mb = int(total) / (1024 * 1024)
                     value = min(max(int(downloaded) / int(total), 0.0), 1.0)
                     self.progress.set(value)
+                    self._light_progress(value > 0)
                     self.progress_text.set(f"{value * 100:.1f}%")
                     self.status.set(f"Downloading update {downloaded_mb:.0f}/{total_mb:.0f} MB")
                 else:
@@ -3748,9 +3818,7 @@ try {
                     self.progress_text.set("Downloading")
                 self.eta_text.set("ETA --:--")
             elif kind == "done":
-                self.start_button.configure(state="normal")
-                self.cancel_button.configure(state="disabled")
-                self.pause_button.configure(state="disabled", text="Pause")
+                self._set_job_running(False)
                 self.status.set("Stopped" if self.cancelled else f"Completed. {payload} failed.")
                 if not self.cancelled:
                     self.progress.set(1)
