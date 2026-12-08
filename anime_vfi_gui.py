@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass
 from pathlib import Path
 import tkinter
-from tkinter import PhotoImage, colorchooser, filedialog, messagebox
+from tkinter import PhotoImage, filedialog, messagebox
 
 import customtkinter as ctk
 from PIL import Image
@@ -695,8 +695,9 @@ def render_texture(width: int, height: int, name: str, glow: str):
     glow_rgb = np.array(_rgb(glow), np.float32)
     if name == "grunge":
         noise = _fractal_noise(width, height, (110, 48, 18, 6, 2), 11) - 0.5
-        dark = np.clip(-noise * 1.8, 0, 1) * 0.55
-        light = np.clip(noise * 1.8, 0, 1) * 0.12
+        # Strong enough to tell apart from Plain after the edge fade (TEXTURE_STRENGTH).
+        dark = np.clip(-noise * 2.4, 0, 1) * 0.85
+        light = np.clip(noise * 2.4, 0, 1) * 0.6
         layer[..., :3] = np.where((noise > 0)[..., None], glow_rgb, 0)
         layer[..., 3] = np.where(noise > 0, light, dark)
     elif name == "contour":
@@ -821,6 +822,124 @@ def _window_icon_image(path: Path):
     return _ICON_CACHE[key]
 
 
+def theme_from_accent(accent: str) -> str:
+    """A custom theme's background: a dark shade of the accent picked, like the presets."""
+    import colorsys
+
+    r, g, b = (v / 255 for v in _rgb(accent))
+    hue, saturation, _ = colorsys.rgb_to_hsv(r, g, b)
+    return _hex(v * 255 for v in colorsys.hls_to_rgb(hue, 0.08, saturation * 0.7))
+
+
+class ColorPicker(ctk.CTkFrame):
+    """Pick a custom accent colour: a saturation/brightness square, a hue bar and a hex field.
+    Calls on_pick with the theme colour (a dark shade of the accent) when a pick is finished."""
+
+    def __init__(self, master, on_pick, current) -> None:
+        super().__init__(master, fg_color="transparent")
+        self.on_pick, self.current = on_pick, current
+        scale = ctk.ScalingTracker.get_widget_scaling(master)
+        self.size = (round(260 * scale), round(116 * scale))
+        self.bar = round(14 * scale)
+        self.h = self.s = self.v = 0.0
+        width, height = self.size
+        self.square = tkinter.Canvas(self, width=width, height=height, highlightthickness=0, bd=0,
+                                     bg="#000000", cursor="crosshair")
+        self.hues = tkinter.Canvas(self, width=width, height=self.bar, highlightthickness=0, bd=0,
+                                   bg="#000000", cursor="sb_h_double_arrow")
+        self.square.grid(row=0, column=0, sticky="w")
+        self.hues.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        side = ctk.CTkFrame(self, fg_color="transparent")
+        side.grid(row=0, column=1, rowspan=2, sticky="nw", padx=(14, 0))
+        self.preview = ctk.CTkFrame(side, width=46, height=46, corner_radius=23, border_width=2,
+                                    border_color="#ffffff")
+        self.preview._oniflow_theme_base = {}  # type: ignore[attr-defined]  # shows the real colour
+        self.preview.pack(anchor="w")
+        self.hex = ctk.CTkEntry(side, width=96, placeholder_text="#RRGGBB")
+        self.hex.pack(anchor="w", pady=(10, 4))
+        self.hex.bind("<Return>", lambda _event: self._typed())
+        ctk.CTkLabel(side, text="Enter to apply", text_color="#64748b", font=("Segoe UI", 11)).pack(anchor="w")
+
+        from PIL import ImageTk
+
+        import numpy as np
+
+        hue = np.tile(np.linspace(0, 255, width, dtype=np.uint8), (self.bar, 1))
+        full = np.full_like(hue, 255)
+        bar = Image.merge("HSV", [Image.fromarray(a) for a in (hue, full, full)]).convert("RGB")
+        self._bar_photo = ImageTk.PhotoImage(bar)
+        self.hues.create_image(0, 0, anchor="nw", image=self._bar_photo)
+        self._square_photo = None
+        self._square_image = self.square.create_image(0, 0, anchor="nw")
+        self._dot = self.square.create_oval(0, 0, 0, 0, outline="#ffffff", width=2)
+        self._mark = self.hues.create_rectangle(0, 0, 0, 0, outline="#ffffff", width=2)
+        for canvas, handler in ((self.square, self._drag_square), (self.hues, self._drag_hue)):
+            canvas.bind("<Button-1>", handler)
+            canvas.bind("<B1-Motion>", handler)
+            canvas.bind("<ButtonRelease-1>", lambda _event: self._commit())
+
+    def show(self) -> None:
+        """Start from the accent of the current theme."""
+        self._set(theme_parts(self.current())[1])
+
+    def _set(self, accent: str) -> None:
+        import colorsys
+
+        self.h, self.s, self.v = colorsys.rgb_to_hsv(*(v / 255 for v in _rgb(accent)))
+        self._draw_square()
+        self._update()
+
+    def accent(self) -> str:
+        import colorsys
+
+        return _hex(v * 255 for v in colorsys.hsv_to_rgb(self.h, self.s, self.v))
+
+    def _draw_square(self) -> None:
+        from PIL import ImageTk
+
+        import numpy as np
+
+        width, height = self.size
+        sat = np.tile(np.linspace(0, 255, width, dtype=np.uint8), (height, 1))
+        val = np.tile(np.linspace(255, 0, height, dtype=np.uint8)[:, None], (1, width))
+        hue = np.full_like(sat, round(self.h * 255))
+        image = Image.merge("HSV", [Image.fromarray(a) for a in (hue, sat, val)]).convert("RGB")
+        self._square_photo = ImageTk.PhotoImage(image)
+        self.square.itemconfigure(self._square_image, image=self._square_photo)
+
+    def _update(self) -> None:
+        width, height = self.size
+        x, y = self.s * (width - 1), (1 - self.v) * (height - 1)
+        self.square.coords(self._dot, x - 6, y - 6, x + 6, y + 6)
+        hx = self.h * (width - 1)
+        self.hues.coords(self._mark, hx - 3, 1, hx + 3, self.bar - 1)
+        accent = self.accent()
+        self.preview.configure(fg_color=accent)
+        self.hex.delete(0, "end")
+        self.hex.insert(0, accent.upper())
+
+    def _drag_square(self, event) -> None:
+        width, height = self.size
+        self.s = min(1.0, max(0.0, event.x / (width - 1)))
+        self.v = min(1.0, max(0.0, 1 - event.y / (height - 1)))
+        self._update()
+
+    def _drag_hue(self, event) -> None:
+        self.h = min(1.0, max(0.0, event.x / (self.size[0] - 1)))
+        self._draw_square()
+        self._update()
+
+    def _typed(self) -> None:
+        text = self.hex.get().strip()
+        text = text if text.startswith("#") else "#" + text
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", text):
+            self._set(text)
+            self._commit()
+
+    def _commit(self) -> None:
+        self.on_pick(theme_from_accent(self.accent()))
+
+
 class DropZone(tkinter.Canvas):
     """The drop area: a rounded panel with a softly glowing border that brightens under the mouse."""
 
@@ -943,7 +1062,10 @@ class Backdrop:
         # Clicks on the see-through parts of the main window land on the backdrop, and
         # Windows then puts it on top of Oniflow. Hand the click back to the main window.
         self.label.bind("<ButtonPress>", self._give_back, add="+")
-        self.root.bind("<Unmap>", lambda _event: self.window.withdraw() if self.active else None, add="+")
+        # Only the main window itself being minimised hides the backdrop: a binding on the root
+        # also fires for every child widget that is hidden, such as the output folder hint.
+        self.root.bind("<Unmap>", lambda event: self.window.withdraw()
+                       if self.active and event.widget is self.root else None, add="+")
 
     # ----- window handling -----
 
@@ -3320,10 +3442,11 @@ class AnimeVfiPro:
             mark()
 
         def pick_custom() -> None:
-            current = str(self.settings.get("theme_color", DEFAULT_THEME_COLOR))
-            picked = colorchooser.askcolor(color=current, title="Oniflow colour", parent=window)[1]
-            if picked:
-                choose(picked)
+            if picker.winfo_ismapped():
+                picker.pack_forget()
+            else:
+                picker.show()
+                picker.pack(fill="x", padx=(104, 14), pady=(0, 10), after=swatch_row)
 
         def mark() -> None:
             current = str(self.settings.get("theme_color", DEFAULT_THEME_COLOR)).lower()
@@ -3347,6 +3470,8 @@ class AnimeVfiPro:
         )
         custom.pack(side="left")
         custom._oniflow_theme_base = {}  # type: ignore[attr-defined]
+        picker = ColorPicker(color_box, on_pick=choose,
+                             current=lambda: str(self.settings.get("theme_color", DEFAULT_THEME_COLOR)))
         segmented(
             row(color_box, "Texture"),
             {"none": "Plain", "grunge": "Grunge", "contour": "Contour", "crystal": "Crystal"},

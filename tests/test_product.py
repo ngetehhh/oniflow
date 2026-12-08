@@ -638,6 +638,18 @@ class ProductTests(unittest.TestCase):
         self.assertEqual(anime_vfi_gui.join_model_label("RIFE", "4.6"), "RIFE 4.6")
         self.assertEqual(anime_vfi_gui.join_model_label("GMFSS", "4.6"), "GMFSS")
 
+    def test_a_bright_picked_colour_gives_a_dark_theme_of_the_same_hue(self):
+        import colorsys
+
+        gui = anime_vfi_gui
+        for accent in ("#ff0000", "#2de460", "#38bdf8", "#ffffff"):
+            theme = gui.theme_from_accent(accent)
+            self.assertLess(gui._luma(theme), 40, accent)  # as dark as the presets
+            picked_hue = colorsys.rgb_to_hsv(*(v / 255 for v in gui._rgb(accent)))[0]
+            theme_hue = colorsys.rgb_to_hsv(*(v / 255 for v in gui._rgb(theme)))[0]
+            self.assertAlmostEqual(picked_hue, theme_hue, delta=0.02)
+        self.assertNotIn("colorchooser", (ROOT / "anime_vfi_gui.py").read_text(encoding="utf-8"))
+
     def test_colour_themes_match_the_panel_and_keep_oniflow_unchanged(self):
         gui = anime_vfi_gui
         self.assertEqual(gui.DEFAULT_SETTINGS["theme_color"], gui.DEFAULT_THEME_COLOR)

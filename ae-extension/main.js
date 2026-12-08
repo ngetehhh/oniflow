@@ -472,10 +472,10 @@ function drawGrunge(ctx, width, height, glow) {
     const d = noise[i] - 0.5;
     const o = i * 4;
     if (d < 0) {
-      image.data[o + 3] = Math.min(1, -d * 1.8) * 0.55 * 255; // dark blotches
+      image.data[o + 3] = Math.min(1, -d * 2.4) * 0.85 * 255; // dark blotches
     } else {
       image.data[o] = r; image.data[o + 1] = g; image.data[o + 2] = b;
-      image.data[o + 3] = Math.min(1, d * 1.8) * 0.12 * 255; // lighter patches in the theme colour
+      image.data[o + 3] = Math.min(1, d * 2.4) * 0.6 * 255; // lighter patches in the theme colour
     }
   }
   ctx.putImageData(image, 0, 0);
