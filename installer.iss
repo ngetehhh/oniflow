@@ -1,5 +1,5 @@
-﻿#define MyAppName "Oniflow"
-#define MyAppVersion "0.9.20-beta"
+#define MyAppName "Oniflow"
+#define MyAppVersion "0.9.21-beta"
 #define MyAppPublisher "Oniven"
 #define MyAppExeName "Oniflow.exe"
 #define MyAppURL "https://www.instagram.com/oniven.tt/"

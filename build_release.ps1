@@ -190,8 +190,14 @@ foreach ($Document in $ReleaseDocuments) {
     Copy-Item -Force (Join-Path $Root $Document) (Join-Path $ReleaseRoot $Document)
 }
 New-Item -ItemType Directory -Force (Join-Path $ReleaseRoot "tools") | Out-Null
-Copy-Item -Force (Get-Command ffmpeg).Source (Join-Path $ReleaseRoot "tools\ffmpeg.exe")
-Copy-Item -Force (Get-Command ffprobe).Source (Join-Path $ReleaseRoot "tools\ffprobe.exe")
+# Copy only when different: a running ffmpeg (an After Effects panel job, say) locks the file.
+foreach ($Tool in @("ffmpeg", "ffprobe")) {
+    $ToolSource = (Get-Command $Tool).Source
+    $ToolTarget = Join-Path $ReleaseRoot "tools\$Tool.exe"
+    if (-not (Test-Path $ToolTarget) -or (Get-FileHash $ToolSource).Hash -ne (Get-FileHash $ToolTarget).Hash) {
+        Copy-Item -Force $ToolSource $ToolTarget
+    }
+}
 $PreviousBytecodeSetting = $env:PYTHONDONTWRITEBYTECODE
 $env:PYTHONDONTWRITEBYTECODE = "1"
 & (Join-Path $PortableRuntime "python.exe") -c "import cv2, numpy, skvideo.io, torch; print('Standalone runtime OK:', torch.__version__, torch.cuda.is_available())"
