@@ -935,8 +935,14 @@ class Backdrop:
         self.mask_path = Path(tempfile.gettempdir()) / "oniflow-glass-mask.png"
         self.active = False
         self._styled = False
-        for event in ("<Configure>", "<FocusIn>", "<Map>"):
+        for event in ("<Configure>", "<Map>"):
             self.root.bind(event, self._follow, add="+")
+        # Whenever Oniflow comes to the front (focus lands on any of its widgets, say the
+        # output folder field), bring the backdrop along, or it stays behind other apps.
+        self.root.bind("<FocusIn>", lambda _event: self._restack() if self.active else None, add="+")
+        # Clicks on the see-through parts of the main window land on the backdrop, and
+        # Windows then puts it on top of Oniflow. Hand the click back to the main window.
+        self.label.bind("<ButtonPress>", self._give_back, add="+")
         self.root.bind("<Unmap>", lambda _event: self.window.withdraw() if self.active else None, add="+")
 
     # ----- window handling -----
@@ -963,6 +969,11 @@ class Backdrop:
         ctypes.windll.user32.SetWindowPos(
             self._hwnd(self.window), self._hwnd(self.root), 0, 0, 0, 0, swp_nosize | swp_nomove | swp_noactivate
         )
+
+    def _give_back(self, _event=None) -> None:
+        self.root.lift()
+        self.root.focus_force()
+        self._restack()
 
     def _follow(self, event=None) -> None:
         if not self.active or (event is not None and event.widget is not self.root):
