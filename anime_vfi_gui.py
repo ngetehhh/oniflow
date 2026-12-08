@@ -1096,18 +1096,36 @@ class Backdrop:
         self.root.focus_force()
         self._restack()
 
+    def _client_area(self) -> tuple[int, int, int, int]:
+        """Where the main window's inside is on screen, as Windows has it right now (Tk's own
+        numbers can still be the ones from before the window was placed)."""
+        if sys.platform != "win32":
+            return self.root.winfo_rootx(), self.root.winfo_rooty(), self.root.winfo_width(), self.root.winfo_height()
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        hwnd = self._hwnd(self.root)
+        origin, area = wintypes.POINT(0, 0), wintypes.RECT()
+        user32.ClientToScreen(hwnd, ctypes.byref(origin))
+        user32.GetClientRect(hwnd, ctypes.byref(area))
+        return origin.x, origin.y, area.right, area.bottom
+
     def _follow(self, event=None) -> None:
         if not self.active or (event is not None and event.widget is not self.root):
             return
         if self.root.state() == "iconic":
             self.window.withdraw()
             return
-        x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
-        width, height = self.root.winfo_width(), self.root.winfo_height()
+        if not self.root.winfo_viewable():
+            return  # shown by the main window's <Map>, once it is on screen and placed
+        x, y, width, height = self._client_area()
+        self.window.geometry(f"{width}x{height}+{x}+{y}")
         if self.window.state() == "withdrawn":
             self.window.deiconify()
             self._style()
-        self.window.geometry(f"{width}x{height}+{x}+{y}")
+            # Windows may still move the main window just after it first appears.
+            for delay in (250, 1000):
+                self.root.after(delay, self._follow)
         self._restack()
         if (width, height) != self.size:
             self.size = (width, height)
