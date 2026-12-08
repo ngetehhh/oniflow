@@ -508,9 +508,29 @@ class ProductTests(unittest.TestCase):
         self.assertIn("Name: \"{autodesktop}\\Oniflow\"", installer)
         self.assertTrue((ROOT / "build_installer.ps1").is_file())
         build_installer = (ROOT / "build_installer.ps1").read_text(encoding="utf-8")
-        self.assertIn("Get-FileHash $Installer.FullName -Algorithm SHA256", build_installer)
+        self.assertIn("$Uploads = @($Installer)", build_installer)
+        self.assertIn("Get-FileHash $_.FullName -Algorithm SHA256", build_installer)
         self.assertIn('installer-output\\SHA256SUMS.txt', build_installer)
         self.assertLess(build_installer.index("sign_oniflow.ps1"), build_installer.index("Get-FileHash"))
+
+    def test_installer_downloads_the_heavy_files_it_leaves_out(self):
+        import build_download_packs as packs
+
+        installer = (ROOT / "installer.iss").read_text(encoding="utf-8")
+        self.assertIn('#include "installer-output\\packs.iss"', installer)
+        self.assertIn('Excludes: "\\work\\python-runtime,\\tools,\\work\\GMFSS_Fortuna\\train_log*"', installer)
+        self.assertIn("ArchiveExtraction=full", installer)
+        self.assertIn("releases/download/v", installer)
+        self.assertTrue(packs.packed("work/python-runtime/python.exe"))
+        self.assertTrue(packs.packed("tools/ffmpeg.exe"))
+        self.assertTrue(packs.packed("work/GMFSS_Fortuna/train_log_rife46/flownet.pkl"))
+        self.assertTrue(packs.packed("work/GMFSS_Fortuna/train_log_live_union/flownet.pkl"))
+        # No engine profile loads these, so they are neither in Setup nor downloaded.
+        self.assertFalse(packs.packed("work/GMFSS_Fortuna/train_log/flownet.pkl"))
+        self.assertFalse(packs.packed("work/GMFSS_Fortuna/train_log_live/flownet.pkl"))
+        # Setup carries the engine's code itself.
+        self.assertFalse(packs.packed("work/GMFSS_Fortuna/inference_video.py"))
+        self.assertFalse(packs.packed("anime_vfi_gui.pyc"))
 
     def test_free_native_build_and_test_signing_workflows_exist(self):
         native = (ROOT / "build_native_release.ps1").read_text(encoding="utf-8")

@@ -1,5 +1,7 @@
 param(
-    [switch]$SignFiles
+    [switch]$SignFiles,
+    # Use the packs already in installer-output\packs (built from the same release).
+    [switch]$ReusePacks
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,6 +25,11 @@ if (-not (Test-Path $Python)) {
 & $Python (Join-Path $Root "release_audit.py") (Join-Path $Root "release\Oniflow")
 if ($LASTEXITCODE -ne 0) { throw "Release security audit failed. Rebuild the portable package first." }
 
+if (-not $ReusePacks) {
+    & $Python (Join-Path $Root "build_download_packs.py") (Join-Path $Root "release\Oniflow")
+    if ($LASTEXITCODE -ne 0) { throw "Building the download packs failed." }
+}
+
 & $Compiler (Join-Path $Root "installer.iss")
 if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed." }
 
@@ -35,8 +42,9 @@ if ($SignFiles) {
     & (Join-Path $Root "sign_oniflow.ps1") -Paths @($Installer.FullName)
 }
 
-$Checksum = Get-FileHash $Installer.FullName -Algorithm SHA256
-$ChecksumLine = "$($Checksum.Hash)  $($Installer.Name)"
-Set-Content -Path (Join-Path $Root "installer-output\SHA256SUMS.txt") -Value $ChecksumLine -Encoding ascii
+$Uploads = @($Installer) + @(Get-ChildItem (Join-Path $Root "installer-output\packs") -Filter "*.zip")
+$ChecksumLines = $Uploads | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" }
+Set-Content -Path (Join-Path $Root "installer-output\SHA256SUMS.txt") -Value $ChecksumLines -Encoding ascii
 
-Write-Host "Installer created in installer-output."
+Write-Host "Installer created in installer-output. Upload it together with every zip in installer-output\packs:"
+Write-Host "Setup downloads them from the release of the same version."
