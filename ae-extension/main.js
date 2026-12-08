@@ -1348,7 +1348,16 @@ function start() {
   renderSettings();
   renderSummary();
   refreshSelection();
-  setInterval(refreshSelection, 1500);
+  // Each check runs a script on After Effects' main thread, which makes timeline
+  // scrubbing stutter. So check only while the pointer is over the panel, and
+  // once as soon as it arrives (that is when the user is about to use it).
+  const root = document.documentElement;
+  root.addEventListener("mouseenter", () => {
+    state.pointerInside = true;
+    refreshSelection();
+  });
+  root.addEventListener("mouseleave", () => { state.pointerInside = false; });
+  setInterval(() => { if (state.pointerInside) refreshSelection(); }, 1500);
   document.addEventListener("visibilitychange", () => {
     pauseBackgroundVideo();
     if (!document.hidden) refreshSelection();
