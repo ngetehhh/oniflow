@@ -80,7 +80,6 @@ DEFAULT_SETTINGS = {
     "update_check_interval_hours": 24,
     "last_update_check": "",
     "gpu_usage_limit": "100%",
-    "default_profile": "Anime",
     "default_backend": "GMFSS",
     "default_multiplier": "2x",
     "default_interpolation_quality": "Normal",
@@ -1493,7 +1492,8 @@ def ae_job_command(job: dict[str, object], settings: dict[str, object], runtime_
     return [
         str(pipeline_python()), str(pipeline_script()), "run", str(job["input"]), str(job["output"]),
         "--backend", backend,
-        "--mode", "anime" if settings["default_profile"] == "Anime" else "live-action",
+        # One model serves anime and live action alike, so the engine always runs one profile.
+        "--mode", "anime",
         *frame_rate_arguments(str(job["frame_rate"])),
         "--scale", QUALITY_SCALES[str(job.get("quality") or settings["default_interpolation_quality"])],
         "--config", str(runtime_config),
@@ -1574,7 +1574,6 @@ class AnimeVfiPro:
         log_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = log_dir / f"oniflow-{time.strftime('%Y%m%d-%H%M%S')}.log"
 
-        self.mode = ctk.StringVar(value=str(self.settings["default_profile"]))
         self.model_name = ctk.StringVar(value=default_backend_label)
         self.multiplier = ctk.StringVar(value=str(self.settings["default_multiplier"]))
         self.custom_fps = ctk.StringVar(value="60")
@@ -1596,8 +1595,7 @@ class AnimeVfiPro:
         self.root.after(50, self._register_main_drop_targets)
         self.root.after(250, lambda: threading.Thread(target=self._startup_device_check, daemon=True).start())
         self.root.after(200, self._lock_window_resize)
-        self.mode.trace_add("write", self._mode_changed)
-        self.model_name.trace_add("write", self._mode_changed)
+        self.model_name.trace_add("write", self._model_changed)
         self.root.after(100, self._poll_events)
         self.root.after(1000, self._start_gpu_update)
         self.root.after(6000, self._maybe_auto_check_for_updates)
@@ -2024,21 +2022,6 @@ class AnimeVfiPro:
         )
         profile_card = ctk.CTkFrame(parent, fg_color="#111a2e", corner_radius=9)
         profile_card.pack(fill="x", padx=12, pady=(0, 6))
-        ctk.CTkLabel(profile_card, text="INTERPOLATION PROFILE", font=("Segoe UI", 11, "bold"), text_color="#64748b").pack(
-            anchor="w", padx=12, pady=(7, 4)
-        )
-        tabs = ctk.CTkSegmentedButton(
-            profile_card,
-            values=["Anime", "Human"],
-            variable=self.mode,
-            height=28,
-            fg_color="#1b2940",
-            selected_color="#287bb5",
-            selected_hover_color="#3292d0",
-            unselected_color="#1b2940",
-            unselected_hover_color="#273b59",
-        )
-        tabs.pack(fill="x", padx=12, pady=(0, 3))
         # Model is GMFSS or RIFE; picking RIFE shows which RIFE version to run.
         labels = list(self.backend_labels.values())
         families = list(dict.fromkeys(split_model_label(label)[0] for label in labels))
@@ -2047,7 +2030,7 @@ class AnimeVfiPro:
         self.rife_version = ctk.StringVar(value=versions[0] if versions else "")
         self._syncing_model = False
         model_row = ctk.CTkFrame(profile_card, fg_color="transparent")
-        model_row.pack(fill="x", padx=8)
+        model_row.pack(fill="x", padx=8, pady=(6, 0))
         model_row.grid_columnconfigure((0, 1), weight=1, uniform="model_fields")
         self.model_family_field = ctk.CTkFrame(model_row, fg_color="transparent")
         self._field(self.model_family_field, "Model", variable=self.model_family, options=families, compact=True)
@@ -2245,7 +2228,6 @@ class AnimeVfiPro:
             content.pack(fill="both", expand=True, padx=4, pady=4)
             tab_content[name] = content
 
-        option("Job Defaults", "default_profile", "Default Profile", ["Anime", "Human"])
         option("Job Defaults", "default_backend", "Default Model", list(self.backend_labels.values()))
         option("Job Defaults", "default_multiplier", "Default Frame Rate", FRAME_RATE_CHOICES)
         option(
@@ -2677,7 +2659,6 @@ class AnimeVfiPro:
         self._log("Settings restored to defaults.")
 
     def _apply_job_defaults(self) -> None:
-        self.mode.set(str(self.settings["default_profile"]))
         default_backend = str(self.settings.get("default_backend", self.backend_labels[self.available_backend_ids[0]]))
         if default_backend not in self.backend_labels.values():
             default_backend = self.backend_labels[self.available_backend_ids[0]]
@@ -2919,12 +2900,8 @@ class AnimeVfiPro:
             return custom_frame_rate_choice(self.custom_fps.get())
         return choice
 
-    def _mode_changed(self, *_args: object) -> None:
-        selected_backend = self.model_name.get()
-        if self.mode.get() == "Anime":
-            self._log(f"Profile selected: Anime | Model: {selected_backend}")
-        else:
-            self._log(f"Profile selected: Human | Model: {selected_backend}")
+    def _model_changed(self, *_args: object) -> None:
+        self._log(f"Model selected: {self.model_name.get()}")
 
     def choose_files(self) -> None:
         paths = filedialog.askopenfilenames(
@@ -3172,7 +3149,7 @@ class AnimeVfiPro:
                 (backend for backend, label in self.backend_labels.items() if label == self.model_name.get()),
                 self.available_backend_ids[0],
             ),
-            "mode": "anime" if self.mode.get() == "Anime" else "live-action",
+            "mode": "anime",
             "extension": output_extension(self.output_format.get()),
             "frame_rate": frame_rate,
             "slow_motion_factor": (

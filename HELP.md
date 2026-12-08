@@ -2,8 +2,7 @@
 
 ## Recommended Settings
 
-- Anime: use the Anime profile.
-- Human footage: use the Human profile.
+- Anime and live-action footage use the same model, so there is no profile to choose.
 - Most RTX GPUs: use Normal quality and mixed precision.
 - 4K video: keep 4K Processing Mode set to Auto.
 - Low VRAM: use Fast quality and Memory Saver.

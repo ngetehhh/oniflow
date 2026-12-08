@@ -54,7 +54,7 @@ class ProductTests(unittest.TestCase):
         self.assertTrue(settings["mixed_precision"])
         self.assertEqual(settings["uhd_mode"], "Auto (Recommended)")
         self.assertEqual(settings["gpu_usage_limit"], "100%")
-        self.assertEqual(settings["default_profile"], "Anime")
+        self.assertNotIn("default_profile", settings)  # one model serves anime and live action
         self.assertEqual(settings["default_backend"], "GMFSS")
         self.assertEqual(settings["default_multiplier"], "2x")
         self.assertEqual(settings["default_interpolation_quality"], "Normal")
@@ -144,7 +144,8 @@ class ProductTests(unittest.TestCase):
         source = (ROOT / "anime_vfi_gui.py").read_text(encoding="utf-8")
         self.assertIn('"Job Defaults"', source)
         self.assertIn('self._apply_job_defaults()', source)
-        self.assertIn('self.mode = ctk.StringVar(value=str(self.settings["default_profile"]))', source)
+        self.assertNotIn("INTERPOLATION PROFILE", source)
+        self.assertNotIn('"Human"', source)
         self.assertIn('self.model_name = ctk.StringVar(value=default_backend_label)', source)
         self.assertIn('"default_backend"', source)
 
@@ -488,7 +489,7 @@ class ProductTests(unittest.TestCase):
 
     def test_queue_worker_does_not_read_tkinter_job_controls(self):
         source = inspect.getsource(anime_vfi_gui.AnimeVfiPro._run_queue)
-        for control in ("self.mode.get()", "self.output_format.get()", "self.multiplier.get()", "self.slow_motion.get()"):
+        for control in ("self.model_name.get()", "self.output_format.get()", "self.multiplier.get()", "self.slow_motion.get()"):
             self.assertNotIn(control, source)
         self.assertIn("Queue worker stopped unexpectedly", source)
         self.assertIn('self.events.put(("done", failures))', source)
@@ -625,9 +626,6 @@ class ProductTests(unittest.TestCase):
         command = anime_vfi_gui.ae_job_command({**job, "frame_rate": "3x", "quality": ""}, settings, Path("c.json"))
         self.assertEqual(command[command.index("--multiplier") + 1], "3")
         self.assertEqual(command[command.index("--scale") + 1], "0.75")
-        settings["default_profile"] = "Human"
-        command = anime_vfi_gui.ae_job_command(job, settings, Path("c.json"))
-        self.assertEqual(command[command.index("--mode") + 1], "live-action")
         self.assertEqual(command[command.index("--backend") + 1], "gmfss")
         command = anime_vfi_gui.ae_job_command({**job, "backend": "RIFE 4.25"}, settings, Path("c.json"))
         self.assertEqual(command[command.index("--backend") + 1], "rife425")
