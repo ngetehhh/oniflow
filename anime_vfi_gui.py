@@ -1523,8 +1523,14 @@ def run_ae_job(job_path: Path) -> int:
     """Interpolate one clip for the After Effects panel and stream the engine's progress lines."""
     job = json.loads(job_path.read_text(encoding="utf-8"))
     settings = load_settings()
-    # ProRes 422 HQ: edits smoothly in After Effects and needs no GPU encoder.
-    config = build_runtime_config({**settings, "audio_mode": "Mute Audio"}, "MOV", [])
+    panel_settings = {**settings, "audio_mode": "Mute Audio"}
+    if job.get("format") == "mp4":
+        # Much smaller files. H.264 8-bit imports in every After Effects version.
+        panel_settings.update(video_codec="H.264", bit_depth="8-bit")
+        config = build_runtime_config(panel_settings, "MP4", [])
+    else:
+        # ProRes 422 HQ: edits smoothly in After Effects and needs no GPU encoder.
+        config = build_runtime_config(panel_settings, "MOV", [])
     APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
     runtime_config = APP_DATA_ROOT / f"ae-runtime-config-{uuid.uuid4().hex}.json"
     runtime_config.write_text(json.dumps(config, indent=2), encoding="utf-8")

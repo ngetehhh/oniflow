@@ -25,6 +25,7 @@ const DEFAULT_PANEL_SETTINGS = {
   quality: "",
   outputMode: "project",
   outputFolder: "",
+  outputFormat: "mp4", // mp4 (H.264, small) | mov (ProRes 422 HQ, large)
   hideOriginal: true,
   // Panel background.
   bgMode: "color", // color | image | video
@@ -833,6 +834,7 @@ function renderSettings() {
   applyBackground();
   markSegmented("quality", s.quality);
   markSegmented("output-mode", s.outputMode);
+  markSegmented("output-format", s.outputFormat);
   $("hide-original").checked = s.hideOriginal;
   $("open-folder").checked = s.openFolder;
   const custom = s.outputMode === "custom";
@@ -1165,11 +1167,13 @@ async function interpolateLayer(item, folder) {
     const { file: input, offset } = await prepareInput(item, workFolder);
     if (state.cancelled) throw new Error("Cancelled.");
     const safeName = layer.name.replace(/\.[a-z0-9]{2,4}$/i, "").replace(/[\\/:*?"<>|]+/g, "_").trim() || "layer";
-    const output = uniquePath(folder, `${safeName}_oniflow-${target.label}`, ".mov");
+    const format = state.settings.outputFormat === "mov" ? "mov" : "mp4";
+    const output = uniquePath(folder, `${safeName}_oniflow-${target.label}`, `.${format}`);
     const job = path.join(workFolder, "job.json");
     fs.writeFileSync(job, JSON.stringify({
       input,
       output,
+      format,
       frame_rate: target.choice,
       quality: state.settings.quality,
       backend: state.settings.backend,
@@ -1320,6 +1324,7 @@ function start() {
   loadPanelSettings();
   buildSegmented("quality", "quality");
   buildSegmented("output-mode", "outputMode");
+  buildSegmented("output-format", "outputFormat");
   $("settings-back").addEventListener("click", () => showTab("interpolate"));
   $("settings-toggle").addEventListener("click", () => showTab($("tab-settings").classList.contains("hidden") ? "settings" : "interpolate"));
   $("frame-rate").addEventListener("change", () => {

@@ -448,6 +448,9 @@ def mux_final(
         "0:v:0",
     ])
     codec = encoder.get("codec", "prores_ks")
+    if codec == "h264_nvenc" and max(video_size(source_info)) > 4096:
+        codec = "hevc_nvenc"  # NVENC H.264 stops at 4096 pixels a side
+        print("VFI_NOTICE video is larger than 4096 pixels; encoding HEVC instead of H.264", flush=True)
     command.extend(["-c:v", codec])
     if codec == "prores_ks":
         command.extend([
