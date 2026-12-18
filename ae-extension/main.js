@@ -974,12 +974,15 @@ function renderSummary() {
 }
 
 async function refreshSelection() {
-  if (state.busy || document.hidden) return; // each check runs a script inside After Effects
+  if (state.busy || document.hidden || state.checking) return; // each check runs a script inside After Effects
+  state.checking = true;
   let selection;
   try {
     selection = await evalHost("oni_selection()");
   } catch (error) {
     selection = { error: error.message, layers: [] };
+  } finally {
+    state.checking = false;
   }
   const text = JSON.stringify(selection);
   if (text === state.selectionText) return;
@@ -1363,16 +1366,12 @@ function start() {
   renderSettings();
   renderSummary();
   refreshSelection();
-  // Each check runs a script on After Effects' main thread, which makes timeline
-  // scrubbing stutter. So check only while the pointer is over the panel, and
-  // once as soon as it arrives (that is when the user is about to use it).
-  const root = document.documentElement;
-  root.addEventListener("mouseenter", () => {
-    state.pointerInside = true;
-    refreshSelection();
-  });
-  root.addEventListener("mouseleave", () => { state.pointerInside = false; });
-  setInterval(() => { if (state.pointerInside) refreshSelection(); }, 1500);
+  // After Effects has no selection event, so ask while the panel is shown. (Pointer events
+  // can't gate this: After Effects doesn't pass them to a panel that hasn't been clicked.)
+  // The check is a tiny script, and a slow one is never stacked on top of another.
+  setInterval(refreshSelection, 1200);
+  window.addEventListener("focus", refreshSelection);
+  document.documentElement.addEventListener("mousedown", refreshSelection);
   document.addEventListener("visibilitychange", () => {
     pauseBackgroundVideo();
     if (!document.hidden) refreshSelection();
