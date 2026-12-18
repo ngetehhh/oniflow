@@ -38,12 +38,57 @@ function oni_layerById(comp, id) {
     return null;
 }
 
+function oni_itemById(id) {
+    for (var i = 1; i <= app.project.numItems; i++) {
+        if (app.project.item(i).id === id) return app.project.item(i);
+    }
+    return null;
+}
+
+function oni_isVideo(item) {
+    return item instanceof FootageItem && item.file && item.hasVideo && !item.mainSource.isStill;
+}
+
+// Comps and video files selected in the Project panel, each interpolated whole. The result
+// is only imported into the project, since there is no layer to put it above.
+function oni_projectSelection() {
+    var result = {
+        projectFolder: app.project.file ? app.project.file.parent.fsName : "",
+        project: true,
+        layers: []
+    };
+    var selected = app.project.selection;
+    for (var i = 0; i < selected.length; i++) {
+        var item = selected[i];
+        if (item instanceof FolderItem) continue;
+        var info = { id: item.id, name: item.name, project: true, inPoint: 0, outPoint: item.duration || 0 };
+        if (item instanceof CompItem) {
+            info.kind = "render";
+            info.fps = item.frameRate;
+        } else if (oni_isVideo(item)) {
+            info.kind = "footage";
+            info.fps = item.frameRate;
+            info.file = item.file.fsName;
+            info.sourceStart = 0;
+        } else {
+            info.kind = "unsupported";
+        }
+        result.layers.push(info);
+    }
+    return result;
+}
+
 // Describe the selected layers. "footage": a video file used as is, interpolated straight
 // from the file. "render": a precomp, or footage with time remapping or stretch, which
-// After Effects renders to a file first.
+// After Effects renders to a file first. With no layer selected in the active comp, the
+// comps and videos selected in the Project panel are used instead.
 function oni_selection() {
     var comp = oni_activeComp();
-    if (!comp) return oni_json({ error: "Open a composition and select a layer." });
+    if (!comp || comp.selectedLayers.length === 0) {
+        var items = oni_projectSelection();
+        if (items.layers.length) return oni_json(items);
+    }
+    if (!comp) return oni_json({ error: "Select layers in a composition, or comps and videos in the Project panel." });
     var result = {
         comp: { name: comp.name, fps: comp.frameRate, width: comp.width, height: comp.height },
         projectFolder: app.project.file ? app.project.file.parent.fsName : "",
@@ -57,7 +102,7 @@ function oni_selection() {
         if (source instanceof CompItem) {
             info.kind = "render";
             info.fps = source.frameRate;
-        } else if (source instanceof FootageItem && source.file && source.hasVideo && !source.mainSource.isStill) {
+        } else if (oni_isVideo(source)) {
             info.fps = source.frameRate;
             var main = source.mainSource;
             var conformed = main.conformFrameRate && Math.abs(main.conformFrameRate - main.nativeFrameRate) > 0.001;
@@ -109,11 +154,41 @@ function oni_renderLayer(layerId, outputBase) {
         try { copy.outPoint = layer.outPoint + frame; } catch (ignored) {} // limited by the source's length
         var start = layer.inPoint;
         var span = Math.max(copy.outPoint, layer.outPoint) - start;
+        return oni_json({ file: oni_render(temp, start, span, outputBase), fps: fps });
+    } catch (error) {
+        return oni_json({ error: "After Effects could not render the layer: " + error.toString() });
+    } finally {
+        temp.remove();
+        comp.openInViewer(); // rendering switches the timeline to the Render Queue
+    }
+}
+
+// Render a whole comp picked in the Project panel, at its own frame rate.
+function oni_renderItem(itemId, outputBase) {
+    var comp = oni_itemById(itemId);
+    if (!(comp instanceof CompItem)) return oni_json({ error: "The selected composition was not found." });
+    var viewed = app.project.activeItem;
+    try {
+        return oni_json({ file: oni_render(comp, 0, comp.duration, outputBase), fps: comp.frameRate });
+    } catch (error) {
+        return oni_json({ error: "After Effects could not render " + comp.name + ": " + error.toString() });
+    } finally {
+        if (viewed instanceof CompItem) viewed.openInViewer(); // rendering shows the Render Queue
+    }
+}
+
+// Render span seconds of comp from start to outputBase on its own, leaving the user's own
+// queued renders untouched. Returns the rendered file's path.
+function oni_render(comp, start, span, outputBase) {
+    var queue = app.project.renderQueue;
+    var item = null;
+    var states = [];
+    try {
         for (var q = 1; q <= queue.numItems; q++) {
             states.push(queue.item(q).render);
             if (queue.item(q).status === RQItemStatus.QUEUED) queue.item(q).render = false;
         }
-        item = queue.items.add(temp);
+        item = queue.items.add(comp);
         item.timeSpanStart = start;
         item.timeSpanDuration = span;
         var module = item.outputModule(1);
@@ -121,17 +196,12 @@ function oni_renderLayer(layerId, outputBase) {
         if (template) module.applyTemplate(template);
         module.file = new File(outputBase);
         queue.render();
-        var rendered = module.file.fsName;
-        return oni_json({ file: rendered, fps: fps });
-    } catch (error) {
-        return oni_json({ error: "After Effects could not render the layer: " + error.toString() });
+        return module.file.fsName;
     } finally {
         if (item) item.remove();
         for (var s = 0; s < states.length && s < queue.numItems; s++) {
             try { queue.item(s + 1).render = states[s]; } catch (ignored) {}
         }
-        temp.remove();
-        comp.openInViewer(); // rendering switches the timeline to the Render Queue
     }
 }
 
@@ -182,7 +252,20 @@ function oni_placeResult(layerId, file, kind, label, offset, hideOriginal) {
     }
 }
 
-// Folder picker for the panel's "Save results to" setting. Empty when cancelled.
+// For a comp or video picked in the Project panel: import the result next to the others.
+function oni_importResult(file) {
+    app.beginUndoGroup("Oniflow Interpolate");
+    try {
+        var footage = app.project.importFile(new ImportOptions(new File(file)));
+        footage.parentFolder = oni_rendersFolder();
+        return oni_json({ name: footage.name });
+    } catch (error) {
+        return oni_json({ error: "The result could not be imported: " + error.toString() });
+    } finally {
+        app.endUndoGroup();
+    }
+}
+
 // Picks a background image or video for the panel.
 function oni_chooseFile(kind) {
     var filter = kind === "video"
@@ -192,6 +275,7 @@ function oni_chooseFile(kind) {
     return oni_json({ file: picked ? picked.fsName : "" });
 }
 
+// Folder picker for the panel's "Save results to" setting. Empty when cancelled.
 function oni_chooseFolder(start) {
     var folder = new Folder(start || Folder.myDocuments.fsName);
     var picked = folder.exists ? folder.selectDlg("Save Oniflow results to") : Folder.selectDialog("Save Oniflow results to");

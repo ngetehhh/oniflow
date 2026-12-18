@@ -908,17 +908,21 @@ function usableLayers() {
 
 function describeKind(layer) {
   if (layer.kind === "footage") return `${formatFps(layer.fps)} fps · ${formatTime(layer.outPoint - layer.inPoint)}`;
-  if (layer.kind === "render") return `${formatFps(layer.fps)} fps · AE render`;
+  if (layer.kind === "render") return `${formatFps(layer.fps)} fps · ${layer.project ? `whole comp · ${formatTime(layer.outPoint)}` : "AE render"}`;
   return "Skipped";
 }
 
 function describeLayer(layer) {
   if (layer.kind === "footage") return `${layer.name}
 Video, read straight from the file.`;
+  if (layer.project && layer.kind === "render") return `${layer.name}
+From the Project panel: After Effects renders the whole comp, then Oniflow interpolates it and imports the result into the Oniflow Renders folder.`;
+  if (layer.project && layer.kind === "footage") return `${layer.name}
+From the Project panel: the whole video is interpolated and the result is imported into the Oniflow Renders folder.`;
   if (layer.kind === "render") return `${layer.name}
 After Effects renders this layer first, then Oniflow interpolates it.`;
   return `${layer.name}
-Not a video layer, so it is skipped.`;
+Not a video, so it is skipped.`;
 }
 
 function renderSelection() {
@@ -929,7 +933,7 @@ function renderSelection() {
   if (!layers.length) {
     const item = document.createElement("li");
     item.className = "empty";
-    item.textContent = state.selection && state.selection.error ? state.selection.error : "Select layers in a composition.";
+    item.textContent = state.selection && state.selection.error ? state.selection.error : "Select layers in a composition, or comps and videos in the Project panel.";
     list.appendChild(item);
   }
   for (const layer of layers) {
@@ -1156,7 +1160,8 @@ async function prepareInput(item, workFolder) {
   setItem(item, "rendering", `After Effects is rendering ${layer.name}…`);
   // Let the panel repaint before After Effects blocks while it renders.
   await new Promise((resolve) => setTimeout(resolve, 80));
-  const rendered = await evalHost(`oni_renderLayer(${layer.id}, ${hostString(path.join(workFolder, "render"))})`);
+  const renderer = layer.project ? "oni_renderItem" : "oni_renderLayer";
+  const rendered = await evalHost(`${renderer}(${layer.id}, ${hostString(path.join(workFolder, "render"))})`);
   return { file: rendered.file, offset: 0 };
 }
 
@@ -1192,9 +1197,14 @@ async function interpolateLayer(item, folder) {
       setItem(item, "interpolating", `${layer.name} → ${target.choice}`);
     });
     if (!fs.existsSync(output)) throw new Error("Oniflow finished but the output file is missing.");
-    setItem(item, "placing", "Adding the result to the composition…");
-    const hide = state.settings.hideOriginal ? "true" : "false";
-    await evalHost(`oni_placeResult(${layer.id}, ${hostString(output)}, ${hostString(layer.kind)}, ${hostString(target.label)}, ${offset}, ${hide})`);
+    if (layer.project) {
+      setItem(item, "placing", "Importing the result into the project…");
+      await evalHost(`oni_importResult(${hostString(output)})`);
+    } else {
+      setItem(item, "placing", "Adding the result to the composition…");
+      const hide = state.settings.hideOriginal ? "true" : "false";
+      await evalHost(`oni_placeResult(${layer.id}, ${hostString(output)}, ${hostString(layer.kind)}, ${hostString(target.label)}, ${offset}, ${hide})`);
+    }
     setItem(item, "done");
   } finally {
     fs.rmSync(workFolder, { recursive: true, force: true });
