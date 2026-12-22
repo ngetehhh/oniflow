@@ -4,6 +4,8 @@
 
 - Anime and live-action footage use the same model, so there is no profile to choose.
 - Most RTX GPUs: use Normal quality and mixed precision.
+- NVIDIA GeForce GTX 10-series and newer, and AMD Radeon RX 9000-series (experimental): every model works.
+- Other AMD Radeon and Intel graphics: use RIFE 4.6 Vulkan. Setup installs only that model on these PCs.
 - 4K video: keep 4K Processing Mode set to Auto.
 - Low VRAM: use Fast quality and Memory Saver.
 

@@ -69,6 +69,8 @@ begin
   Result := not FileExists(ExpandConstant('{app}\work\packs\' + Name));
 end;
 
+// Cards none of them fits (other AMD, Intel) get 'vulkan': no PyTorch, only the RIFE
+// Vulkan model that Setup itself carries.
 // PyTorch comes in three builds (see build_download_packs.py): 'modern' for GTX 16 /
 // RTX 20-series and newer, 'legacy' that still runs on GTX 10-series cards, and 'amd'
 // (ROCm) for Radeon RX 9000-series cards.
@@ -84,15 +86,16 @@ var
   Output, Name: String;
   Lines: TArrayOfString;
   ResultCode, Dot, Major, Minor, I: Integer;
+  Nvidia: Boolean;
 begin
   if not BuildChecked then
   begin
     BuildChecked := True;
     ChosenBuild := 'modern';
     Output := ExpandConstant('{tmp}\oniflow-gpu.txt');
-    // /TORCH=current, /TORCH=legacy or /TORCH=amd on the command line overrides the check.
+    // /TORCH=current, /TORCH=legacy, /TORCH=amd or /TORCH=vulkan on the command line overrides the check.
     Name := Lowercase(ExpandConstant('{param:TORCH|}'));
-    if (Name = 'legacy') or (Name = 'amd') then
+    if (Name = 'legacy') or (Name = 'amd') or (Name = 'vulkan') then
       ChosenBuild := Name
     else if Name = 'current' then
       ChosenBuild := 'modern'
@@ -111,12 +114,19 @@ begin
     else if Exec(ExpandConstant('{cmd}'), '/c powershell -NoProfile -Command "(Get-CimInstance Win32_VideoController).Name" > "' + Output + '" 2>nul',
             '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and LoadStringsFromFile(Output, Lines) then
     begin
+      Nvidia := False;
       for I := 0 to GetArrayLength(Lines) - 1 do
       begin
         Log('Graphics adapter: ' + Lines[I]);
+        Name := Uppercase(Lines[I]);
+        if Pos('NVIDIA', Name) > 0 then Nvidia := True;
+        if (ChosenBuild = 'modern') and ((Pos('RADEON', Name) > 0) or (Pos('AMD', Name) > 0) or (Pos('INTEL', Name) > 0)) then
+          ChosenBuild := 'vulkan';
         // Radeon RX 9060 / 9070 (gfx120X), the chips AMD's build for Oniflow covers.
-        if Pos('RADEON RX 90', Uppercase(Lines[I])) > 0 then ChosenBuild := 'amd';
+        if Pos('RADEON RX 90', Name) > 0 then ChosenBuild := 'amd';
       end;
+      // An NVIDIA card whose driver is missing or broken still gets its own build.
+      if Nvidia and (ChosenBuild = 'vulkan') then ChosenBuild := 'modern';
     end;
     Log('PyTorch build for this PC: ' + ChosenBuild);
   end;
@@ -149,8 +159,9 @@ begin
     TorchChecked := True;
     if TorchBuild = 'legacy' then Names := SplitList('{#TorchPacks_legacy}')
     else if TorchBuild = 'amd' then Names := SplitList('{#TorchPacks_amd}')
-    else Names := SplitList('{#TorchPacks_modern}');
-    TorchReset := False;
+    else if TorchBuild = 'modern' then Names := SplitList('{#TorchPacks_modern}');
+    // Without a build to install, one left from another card still has to go.
+    TorchReset := (TorchBuild = 'vulkan') and DirExists(ExpandConstant('{app}\work\python-runtime\Lib\site-packages\torch'));
     for I := 0 to GetArrayLength(Names) - 1 do
       if PackMissing(Names[I]) then TorchReset := True;
   end;

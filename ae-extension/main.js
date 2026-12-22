@@ -173,14 +173,18 @@ function syncWithApp(engine) {
   return true;
 }
 
-const MODEL_LABELS = { gmfss: "GMFSS", rife425: "RIFE 4.25", rife46: "RIFE 4.6" };
+const MODEL_LABELS = { gmfss: "GMFSS", rife425: "RIFE 4.25", rife46: "RIFE 4.6", rife46vulkan: "RIFE 4.6 Vulkan" };
 
 // The models this Oniflow install has: an engine profile for both anime and live action.
 function appModels(engine) {
   const config = engine ? readJson(path.join(engine.root, "config.json"), {}) : {};
+  // Setup leaves PyTorch out on graphics cards that can only run RIFE Vulkan.
+  const packages = engine ? path.join(engine.root, "work", "python-runtime", "Lib", "site-packages") : "";
+  const vulkanOnly = packages && fs.existsSync(packages) && !fs.existsSync(path.join(packages, "torch"));
   const ids = Object.keys(config)
     .filter((key) => key.endsWith("_anime") && config[key.replace(/_anime$/, "_live_action")])
-    .map((key) => key.replace(/_anime$/, ""));
+    .map((key) => key.replace(/_anime$/, ""))
+    .filter((id) => !vulkanOnly || id.endsWith("vulkan"));
   return (ids.length ? ids : ["gmfss"]).map((id) => MODEL_LABELS[id] || id.toUpperCase());
 }
 

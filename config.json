@@ -131,6 +131,42 @@
       "--amp"
     ]
   },
+  "rife46vulkan_anime": {
+    "cwd": "work\\GMFSS_Fortuna",
+    "output_extension": "mp4",
+    "command": [
+      "{project_root}\\work\\gmfss-venv\\Scripts\\python.exe",
+      "rife_vulkan.py",
+      "--video",
+      "{input}",
+      "--output",
+      "{output}",
+      "--fps",
+      "{target_fps}",
+      "--multi",
+      "{multiplier}",
+      "--scale",
+      "{scale}"
+    ]
+  },
+  "rife46vulkan_live_action": {
+    "cwd": "work\\GMFSS_Fortuna",
+    "output_extension": "mp4",
+    "command": [
+      "{project_root}\\work\\gmfss-venv\\Scripts\\python.exe",
+      "rife_vulkan.py",
+      "--video",
+      "{input}",
+      "--output",
+      "{output}",
+      "--fps",
+      "{target_fps}",
+      "--multi",
+      "{multiplier}",
+      "--scale",
+      "{scale}"
+    ]
+  },
   "encoder": {
     "codec": "av1_nvenc",
     "preset": "p6",

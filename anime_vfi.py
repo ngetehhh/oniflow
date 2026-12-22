@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import math
 import os
@@ -12,15 +13,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from runtime_security import verify_runtime_access
 
 
 SCENE_RE = re.compile(r"pts_time:(?P<time>[0-9.]+)")
+BATCH_ITEM_RE = re.compile(r"VFI_BATCH_ITEM (\d+) ")
 DROP_RE = re.compile(r"\bdrop pts:")
 WINDOWS_CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
@@ -47,17 +50,27 @@ def backend_label(backend: str) -> str:
         "gmfss": "GMFSS",
         "rife425": "RIFE 4.25",
         "rife46": "RIFE 4.6",
+        "rife46vulkan": "RIFE 4.6 Vulkan",
     }
     return labels.get(backend.lower(), backend.replace("_", " ").upper())
 
 
+def torch_installed() -> bool:
+    """False when Setup left PyTorch out: on graphics cards that can only run RIFE Vulkan."""
+    site_packages = Path(__file__).resolve().parent / "work" / "python-runtime" / "Lib" / "site-packages"
+    return not site_packages.is_dir() or (site_packages / "torch").is_dir()
+
+
 def available_backends(config: dict[str, Any]) -> list[str]:
     found: list[str] = []
+    needs_torch = torch_installed()
     for key, value in config.items():
         if not isinstance(value, dict):
             continue
         if key.endswith("_anime"):
             backend = key[: -len("_anime")]
+            if not needs_torch and not backend.endswith("vulkan"):
+                continue
             if f"{backend}_live_action" in config and backend not in found:
                 found.append(backend)
     return found or ["gmfss"]
@@ -67,6 +80,7 @@ def run_command(
     command: list[str],
     capture: bool = False,
     cwd: Path | None = None,
+    on_line: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     print(f"VFI_TASK {Path(command[0]).name}", flush=True)
     # We decode child output as UTF-8, so child Python processes (the engine)
@@ -102,6 +116,8 @@ def run_command(
     for line in process.stdout:
         output.append(line)
         print(line, end="", flush=True)
+        if on_line:
+            on_line(line)
     return_code = process.wait()
     combined_output = "".join(output)
     if return_code:
@@ -341,7 +357,7 @@ def resolve_engine_python(command: list[str]) -> list[str]:
 
 
 def validate_engine_command(command: list[str], cwd: Path | None) -> None:
-    """Allow only the bundled GMFSS inference entry point."""
+    """Allow only the bundled engine entry points."""
     project_root = Path(__file__).resolve().parent
     allowed_python = {
         (project_root / "work" / "python-runtime" / "python.exe").resolve(),
@@ -354,8 +370,8 @@ def validate_engine_command(command: list[str], cwd: Path | None) -> None:
     executable = Path(command[0]).resolve()
     script = Path(command[1])
     resolved_script = ((cwd or project_root) / script).resolve() if not script.is_absolute() else script.resolve()
-    allowed_script = (allowed_cwd / "inference_video.py").resolve()
-    if executable not in allowed_python or resolved_script != allowed_script or cwd != allowed_cwd:
+    allowed_scripts = {(allowed_cwd / name).resolve() for name in ("inference_video.py", "rife_vulkan.py")}
+    if executable not in allowed_python or resolved_script not in allowed_scripts or cwd != allowed_cwd:
         raise PipelineError("Unsafe GMFSS engine command was blocked.")
 
 
@@ -409,6 +425,15 @@ def atempo_filter(speed: float) -> str:
         speed /= 2.0
     factors.append(speed)
     return ",".join(f"atempo={factor:.8f}".rstrip("0").rstrip(".") for factor in factors)
+
+
+def nvidia_driver_present() -> bool:
+    """NVENC needs nvcuda.dll, which every NVIDIA driver installs."""
+    try:
+        ctypes.WinDLL("nvcuda.dll")
+    except (AttributeError, OSError):
+        return False
+    return True
 
 
 def mux_final(
@@ -524,7 +549,9 @@ def mux_final(
     def run_mux_attempt(arguments: list[str]) -> None:
         try:
             run_command(arguments)
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as exc:
+            if "while opening encoder" in str(exc.output or "") and "[aac " not in str(exc.output or ""):
+                raise  # The video encoder failed; the audio is not to blame.
             if not is_mp4 or mute_audio or slow_motion or not source_available or "-c:a" not in arguments:
                 raise
             print("VFI_NOTICE source audio is not MP4-compatible; falling back to AAC", flush=True)
@@ -549,12 +576,12 @@ def mux_final(
         if codec == "h264_nvenc":
             amf_command = replace_option(amf_command, "-pix_fmt", "yuv420p")  # AMF H.264 is 8-bit only
         attempts.append(("AMD AMF encoder", amf_command))
-    if is_mp4 and codec == "av1_nvenc":
         h264_command = replace_option(command, "-c:v", "h264_nvenc")
         h264_command = replace_option(h264_command, "-pix_fmt", "yuv420p")
-        attempts.append(("H.264 NVENC fallback", h264_command))
-        # AMD cards before the RX 7000-series have no AV1 encoder.
-        attempts.append(("H.264 AMD AMF fallback", amf_variant(h264_command, "h264_nvenc")))
+        if codec == "av1_nvenc":
+            attempts.append(("H.264 NVENC fallback", h264_command))
+            # AMD cards before the RX 7000-series have no AV1 encoder.
+            attempts.append(("H.264 AMD AMF fallback", amf_variant(h264_command, "h264_nvenc")))
 
         software_command = replace_option(h264_command, "-c:v", "libx264")
         software_command = replace_option(software_command, "-preset", "medium")
@@ -562,12 +589,15 @@ def mux_final(
         output_argument = software_command.pop()
         software_command.extend(["-crf", "16", output_argument])
         attempts.append(("H.264 software fallback", software_command))
+        if not nvidia_driver_present():
+            attempts = [(name, arguments) for name, arguments in attempts
+                        if not arguments[arguments.index("-c:v") + 1].endswith("_nvenc")]
 
     last_error: subprocess.CalledProcessError | None = None
     for attempt_name, attempt_command in attempts:
         try:
             if attempt_name != "configured encoder":
-                print(f"VFI_NOTICE trying {attempt_name}", flush=True)
+                print(f"VFI_NOTICE using {attempt_name}", flush=True)
             run_mux_attempt(attempt_command)
             break
         except subprocess.CalledProcessError as exc:
@@ -804,12 +834,35 @@ def interpolate_gmfss_batch(
         validate_engine_command(command, cwd)
         manifest_path.write_text(json.dumps(batch_items, indent=2), encoding="utf-8")
         print("VFI_STAGE interpolate", flush=True)
-        run_command(command, cwd=cwd)
-        for input_path, output_path, silent_video, info in prepared:
+
+        def finish(index: int) -> None:
+            input_path, output_path, silent_video, info = prepared[index]
             if not silent_video.exists():
                 raise PipelineError(f"GMFSS tidak membuat output yang diharapkan: {silent_video}")
             check_engine_resolution(probe_video(silent_video), info)
-            mux_final(silent_video, input_path, output_path, config, slow_motion_factor, info)
+            # Under a temporary name until complete: stopping the job must not leave a broken video.
+            partial = silent_video.with_name(f"final{output_path.suffix}")
+            mux_final(silent_video, input_path, partial, config, slow_motion_factor, info)
+            shutil.move(partial, output_path)
+            if not keep_temp:
+                silent_video.unlink(missing_ok=True)
+            print(f"VFI_BATCH_DONE {index + 1} {len(prepared)}", flush=True)
+
+        # Each clip is saved as soon as the engine moves on to the next one, while it works on
+        # that, so stopping a long queue keeps every clip that was finished.
+        finished: list[Future[None]] = []
+        with ThreadPoolExecutor(max_workers=1) as saver:
+
+            def on_line(line: str) -> None:
+                match = BATCH_ITEM_RE.search(line)
+                if match and int(match[1]) > 1:
+                    finished.append(saver.submit(finish, int(match[1]) - 2))
+
+            run_command(command, cwd=cwd, on_line=on_line)
+            finished.append(saver.submit(finish, len(prepared) - 1))
+        errors = [(prepared[index][0].name, saved.exception()) for index, saved in enumerate(finished) if saved.exception()]
+        if errors:
+            raise PipelineError("; ".join(f"{name}: {error}" for name, error in errors))
         if keep_temp:
             print(f"File sementara batch dipertahankan: {batch_temp}")
     finally:

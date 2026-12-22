@@ -15,9 +15,10 @@ if (-not (Test-Path $Repo)) {
     git clone --depth 1 https://github.com/98mxr/GMFSS_Fortuna.git $Repo
 }
 
-$OniflowInferenceOverride = Join-Path $Root "patches\GMFSS_Fortuna\inference_video.py"
-if (Test-Path $OniflowInferenceOverride) {
-    Copy-Item -Force $OniflowInferenceOverride (Join-Path $Repo "inference_video.py")
+# Oniflow's own engine files: inference_video.py, engine_video.py, rife_vulkan.py and model\.
+$OniflowOverrides = Join-Path $Root "patches\GMFSS_Fortuna"
+if (Test-Path $OniflowOverrides) {
+    Copy-Item -Recurse -Force (Join-Path $OniflowOverrides "*") $Repo
 }
 
 if (-not (Test-Path $Venv)) {

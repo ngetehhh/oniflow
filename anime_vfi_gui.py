@@ -1589,7 +1589,7 @@ class AnimeVfiPro:
         self.started_at = 0.0
         self.paused = False
         self.device_caps: dict[str, object] = {}
-        self.amd_gpu: str | None = None  # set by the device check when the PC has a Radeon card
+        self.other_gpu: str | None = None  # set by the device check on PCs without an NVIDIA card
         self.available_backend_ids = available_backends(load_config(BASE_CONFIG_PATH))
         self.backend_labels = {backend: backend_label(backend) for backend in self.available_backend_ids}
         default_backend_label = str(self.settings.get("default_backend", self.backend_labels[self.available_backend_ids[0]]))
@@ -3202,6 +3202,7 @@ class AnimeVfiPro:
                 manifest: Path | None = None
                 for item in queue_snapshot:
                     input_info = probe_video(item.path)
+                    # Clips with the same name from different folders must not share an output.
                     output = self._unique_output(
                         output_dir
                         / build_output_filename(
@@ -3210,7 +3211,8 @@ class AnimeVfiPro:
                             input_info.fps,
                             frame_rate,
                             int(slow_motion_factor),
-                        )
+                        ),
+                        {taken for _, taken in batch_outputs},
                     )
                     batch_outputs.append((item, output))
                     batch_jobs.append({"input": str(item.path), "output": str(output)})
@@ -3249,13 +3251,13 @@ class AnimeVfiPro:
                         batch_match = re.search(r"VFI_BATCH_ITEM\s+(\d+)\s+(\d+)", clean)
                         if batch_match:
                             current_index = max(0, int(batch_match.group(1)) - 1)
-                            for previous in queue_snapshot[:current_index]:
-                                if previous.status == "Processing":
-                                    previous.status = "Queued"
                             queue_snapshot[current_index].status = "Processing"
                             self.events.put(("status", f"Processing {current_index + 1}/{total_files}: {queue_snapshot[current_index].path.name}"))
                             self.events.put(("render", None))
                             self.events.put(("render_status", None))
+                        done_match = re.search(r"VFI_BATCH_DONE\s+(\d+)\s+\d+", clean)
+                        if done_match:
+                            failures += self._finish_batch_item(*batch_outputs[int(done_match.group(1)) - 1])
                         match = PROGRESS_RE.search(clean)
                         if match:
                             current, total = map(int, match.groups())
@@ -3268,31 +3270,14 @@ class AnimeVfiPro:
                         for item in queue_snapshot:
                             if item.status in {"Queued", "Processing"}:
                                 item.status = "Cancelled"
-                    elif return_code == 0:
-                        for item, output in batch_outputs:
-                            item.status = "Success"
-                            if ACCESS_FEATURE_ENABLED:
-                                self.events.put(("access_success", None))
-                            try:
-                                result_info = probe_video(output)
-                                elapsed = time.monotonic() - self.started_at
-                                size_mb = output.stat().st_size / 1024**2
-                                self.events.put((
-                                    "log",
-                                    f"Result: {output.name} | {result_info.width}x{result_info.height} | "
-                                    f"{result_info.fps:.3f} FPS | {result_info.duration:.2f}s | {size_mb:.1f} MB | "
-                                    f"elapsed {elapsed:.1f}s | {output}",
-                                ))
-                            except Exception as exc:
+                        saved = sum(item.status == "Success" for item in queue_snapshot)
+                        self.events.put(("log", f"Stopped. {saved} of {total_files} videos were finished and saved."))
+                    elif return_code != 0:
+                        for item in queue_snapshot:
+                            if item.status in {"Queued", "Processing"}:
                                 item.status = "Failed"
                                 failures += 1
-                                self.events.put(("log", f"Result verification failed: {exc}"))
-                            self.events.put(("archive", item))
-                    else:
-                        failures = total_files
-                        for item in queue_snapshot:
-                            item.status = "Failed"
-                            self.events.put(("archive", item))
+                                self.events.put(("archive", item))
                     self.events.put(("render", None))
                     self.events.put(("render_status", None))
                     return
@@ -3382,6 +3367,29 @@ class AnimeVfiPro:
         finally:
             self.process = None
             self.events.put(("done", failures))
+
+    def _finish_batch_item(self, item: QueueItem, output: Path) -> int:
+        """Report a clip the batch has saved; returns 1 when its file turns out to be unreadable."""
+        failed = 0
+        try:
+            result_info = probe_video(output)
+            elapsed = time.monotonic() - self.started_at
+            size_mb = output.stat().st_size / 1024**2
+            item.status = "Success"
+            if ACCESS_FEATURE_ENABLED:
+                self.events.put(("access_success", None))
+            self.events.put((
+                "log",
+                f"Result: {output.name} | {result_info.width}x{result_info.height} | "
+                f"{result_info.fps:.3f} FPS | {result_info.duration:.2f}s | {size_mb:.1f} MB | "
+                f"elapsed {elapsed:.1f}s | {output}",
+            ))
+        except Exception as exc:
+            item.status = "Failed"
+            failed = 1
+            self.events.put(("log", f"Result verification failed: {exc}"))
+        self.events.put(("archive", item))
+        return failed
 
     def _write_runtime_config(self) -> Path:
         output_format_value = (
@@ -3894,11 +3902,18 @@ try {
             }))
         except FileNotFoundError:
             # nvidia-smi comes with every NVIDIA driver, so this PC has none.
-            radeon = next((name for name in self._graphics_card_names() if "radeon" in name.lower()), None)
-            if radeon:
-                self.amd_gpu = radeon
-                self.events.put(("log", f"Device check: {radeon} | AMD support is experimental: GMFSS and RIFE run "
-                                 "on ROCm (Radeon RX 9000-series), videos are encoded with AMD AMF."))
+            cards = [name for name in self._graphics_card_names()
+                     if any(maker in name.lower() for maker in ("radeon", "amd", "intel"))]
+            rocm = next((name for name in cards if "radeon rx 90" in name.lower()), None)
+            if rocm:
+                self.other_gpu = rocm
+                self.events.put(("log", f"Device check: {rocm} | AMD support is experimental: every model runs on "
+                                 "this card, videos are encoded with AMD AMF."))
+            elif cards:
+                self.other_gpu = cards[0]
+                self.events.put(("log", f"Device check: {', '.join(cards)} | This PC runs the RIFE 4.6 Vulkan model. "
+                                 "GMFSS and the other RIFE versions need an NVIDIA GeForce GTX 10-series or newer "
+                                 "card, or an AMD Radeon RX 9000-series card."))
             else:
                 self.events.put(("log", "WARNING: No NVIDIA graphics driver was found. Oniflow needs an NVIDIA "
                                  "GeForce GTX 10-series or newer card, or an AMD Radeon RX 9000-series card, "
@@ -4014,7 +4029,7 @@ try {
             name, util, used, total = [part.strip() for part in result.stdout.split(",")]
             text = f"{name}  |  GPU {util}%  |  VRAM {used}/{total} MB"
         except Exception:
-            text = self.amd_gpu or "GPU unavailable"
+            text = self.other_gpu or "GPU unavailable"
         self.events.put(("gpu", text))
 
     def _log(self, text: str) -> None:
@@ -4027,13 +4042,13 @@ try {
                 handle.write(line)
 
     @staticmethod
-    def _unique_output(path: Path) -> Path:
-        if not path.exists():
+    def _unique_output(path: Path, taken: set[Path] = frozenset()) -> Path:
+        if not path.exists() and path not in taken:
             return path
         counter = 2
         while True:
             candidate = path.with_name(f"{path.stem}_{counter}{path.suffix}")
-            if not candidate.exists():
+            if not candidate.exists() and candidate not in taken:
                 return candidate
             counter += 1
 

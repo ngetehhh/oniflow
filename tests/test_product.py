@@ -174,14 +174,14 @@ class ProductTests(unittest.TestCase):
         backend = (ROOT / "work" / "GMFSS_Fortuna")
         inference = (backend / "inference_video.py").read_text(encoding="utf-8")
         override = (ROOT / "patches" / "GMFSS_Fortuna" / "inference_video.py").read_text(encoding="utf-8")
+        video = (backend / "engine_video.py").read_text(encoding="utf-8")
         setup = (ROOT / "setup_gmfss.ps1").read_text(encoding="utf-8")
         union = (backend / "model" / "GMFSS_infer_u.py").read_text(encoding="utf-8")
         base = (backend / "model" / "GMFSS_infer_b.py").read_text(encoding="utf-8")
         self.assertNotIn("os.system(", inference)
-        self.assertIn("skvideo.setFFmpegPath(str(TOOLS_DIR))", inference)
-        self.assertIn('os.environ["PATH"] = str(TOOLS_DIR)', inference)
+        self.assertIn("skvideo.setFFmpegPath(str(TOOLS_DIR))", video)
+        self.assertIn('os.environ["PATH"] = str(TOOLS_DIR)', video)
         self.assertIn('FFMPEG_EXE if FFMPEG_EXE.is_file() else "ffmpeg"', inference)
-        self.assertIn("skvideo.setFFmpegPath(str(TOOLS_DIR))", override)
         self.assertIn("--object-protection", inference)
         self.assertIn("--object-protection", override)
         self.assertIn("default=False, help='experimental: preserve fast moving objects", inference)
@@ -190,9 +190,31 @@ class ProductTests(unittest.TestCase):
         self.assertIn("build_object_protection_mask", override)
         self.assertIn("protect_interpolated_object", inference)
         self.assertIn("protect_interpolated_object", override)
-        self.assertIn("patches\\GMFSS_Fortuna\\inference_video.py", setup)
+        self.assertIn('"patches\\GMFSS_Fortuna"', setup)
+        for name in ("inference_video.py", "engine_video.py", "rife_vulkan.py", "model/softsplat.py",
+                     "model/softsplat_select.py", "model/RIFE_infer.py"):
+            tracked = ROOT / "patches" / "GMFSS_Fortuna" / name
+            self.assertEqual(tracked.read_bytes(), (backend / name).read_bytes(), name)
         self.assertIn("weights_only=True", union)
         self.assertIn("weights_only=True", base)
+
+    def test_rife_vulkan_runs_without_pytorch(self):
+        import ast
+
+        backend = ROOT / "work" / "GMFSS_Fortuna"
+        for name in ("rife_vulkan.py", "engine_video.py"):
+            for node in ast.walk(ast.parse((backend / name).read_text(encoding="utf-8"))):
+                names = [item.name for item in node.names] if isinstance(node, ast.Import) else (
+                    [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+                self.assertFalse([item for item in names if item.split(".")[0] == "torch"], name)
+        config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        with patch.object(anime_vfi, "torch_installed", return_value=True):
+            self.assertEqual(anime_vfi.available_backends(config), ["gmfss", "rife425", "rife46", "rife46vulkan"])
+        with patch.object(anime_vfi, "torch_installed", return_value=False):
+            self.assertEqual(anime_vfi.available_backends(config), ["rife46vulkan"])
+        self.assertEqual(anime_vfi_gui.split_model_label("RIFE 4.6 Vulkan"), ("RIFE", "4.6 Vulkan"))
+        installer = (ROOT / "installer.iss").read_text(encoding="utf-8")
+        self.assertIn("ChosenBuild := 'vulkan'", installer)
 
     def test_release_build_excludes_git_metadata(self):
         script = (ROOT / "build_release.ps1").read_text(encoding="utf-8")

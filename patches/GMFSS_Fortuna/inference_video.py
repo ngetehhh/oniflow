@@ -9,110 +9,14 @@ import torch
 import argparse
 import numpy as np
 
-# scikit-video still references aliases removed from modern NumPy.
-np.float = float
-np.int = int
-
+from engine_video import FFMPEG_EXE, color_change, is_scene_cut, open_video_writer, output_frame_step, skvideo
 from tqdm import tqdm
 from torch.nn import functional as F
 import warnings
 import _thread
 import threading
-import skvideo
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-TOOLS_DIR = PROJECT_ROOT / "tools"
-FFMPEG_EXE = TOOLS_DIR / "ffmpeg.exe"
-FFPROBE_EXE = TOOLS_DIR / "ffprobe.exe"
-if FFMPEG_EXE.is_file() and FFPROBE_EXE.is_file():
-    os.environ["PATH"] = str(TOOLS_DIR) + os.pathsep + os.environ.get("PATH", "")
-    skvideo.setFFmpegPath(str(TOOLS_DIR))
-
-import skvideo.io
-
-# The intermediate is re-encoded by Oniflow's mux step, so it must be close to
-# lossless: OpenCV's mp4v writer cost about 2.5 VMAF points in the final file.
-# Measured at 1080p 8x: HEVC NVENC qp 8 gives final VMAF 97.9 vs 95.5 for mp4v.
-INTERMEDIATE_ENCODERS = (
-    ["-c:v", "hevc_nvenc", "-preset", "p1", "-rc", "constqp", "-qp", "8"],
-    ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "8", "-qp_p", "8"],
-    ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "6"],
-)
-_intermediate_encoder = None
-
-
-def ffmpeg_command():
-    return str(FFMPEG_EXE) if FFMPEG_EXE.is_file() else "ffmpeg"
-
-
-def pick_intermediate_encoder():
-    """First encoder from INTERMEDIATE_ENCODERS that works here, else None."""
-    global _intermediate_encoder
-    if _intermediate_encoder is None:
-        _intermediate_encoder = []
-        for encoder in INTERMEDIATE_ENCODERS:
-            probe = [ffmpeg_command(), "-v", "error", "-f", "lavfi", "-i", "color=black:s=256x256:d=0.1",
-                     *encoder, "-pix_fmt", "yuv420p", "-f", "null", "-"]
-            try:
-                if subprocess.run(probe, capture_output=True, timeout=60).returncode == 0:
-                    _intermediate_encoder = encoder
-                    break
-            except (OSError, subprocess.TimeoutExpired):
-                break
-    return _intermediate_encoder or None
-
-
-def exact_rate(fps):
-    """ffmpeg rate for fps: exact NTSC fraction (e.g. 192000/1001) when fps is one.
-
-    --fps arrives rounded to 6 decimals; passing that on made ffmpeg store an
-    approximation (871001/4541 instead of 192000/1001), and editors such as
-    After Effects then showed the previous frame and never the last one.
-    """
-    for denominator in (1, 1001):
-        numerator = round(fps * denominator)
-        if abs(numerator / denominator - fps) < 1e-4:
-            return f"{numerator}/{denominator}"
-    rate = Fraction(fps).limit_denominator(1000000)
-    return f"{rate.numerator}/{rate.denominator}"
-
-
-class PipeVideoWriter:
-    """cv2.VideoWriter-compatible writer that streams BGR frames into ffmpeg.
-
-    4:2:0 video needs even dimensions, so an odd width or height loses its last
-    pixel column or row (as OpenCV's writer did); Oniflow's mux step expects it.
-    """
-
-    def __init__(self, path, fps, width, height, encoder):
-        self.width = width - width % 2
-        self.height = height - height % 2
-        command = [
-            ffmpeg_command(), "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{self.width}x{self.height}", "-r", exact_rate(fps),
-            "-i", "-", "-an", *encoder, "-pix_fmt", "yuv420p", path,
-        ]
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE)
-
-    def write(self, frame):
-        self.process.stdin.write(np.ascontiguousarray(frame[:self.height, :self.width]).tobytes())
-
-    def release(self):
-        try:
-            self.process.stdin.close()
-        except OSError:
-            pass
-        if self.process.wait() != 0:
-            raise RuntimeError(f"ffmpeg failed to write the intermediate video (exit {self.process.returncode})")
-
-
-def open_video_writer(path, fps, width, height, fourcc):
-    encoder = pick_intermediate_encoder()
-    if encoder is None:
-        print("VFI_NOTICE ffmpeg intermediate encoder unavailable; using OpenCV mp4v", flush=True)
-        return cv2.VideoWriter(path, fourcc, fps, (width, height))
-    return PipeVideoWriter(path, fps, width, height, encoder)
 from contextlib import nullcontext
 from fractions import Fraction
 from math import gcd
@@ -225,9 +129,11 @@ if not args.img is None:
 # On the CPU these models take about a minute per frame, so stop with a clear reason
 # instead of running for hours.
 SUPPORTED_GPUS = "an NVIDIA GeForce GTX 10-series or newer card, or an AMD Radeon RX 9000-series card"
+OTHER_GPUS = "Other AMD and Intel graphics can run the RIFE 4.6 Vulkan model."
 if not torch.cuda.is_available():
     print(f"ERROR: No supported GPU is available to Oniflow. It needs {SUPPORTED_GPUS}, with a current "
-          "graphics driver. If this PC has one, run the Oniflow installer again to get the right engine.", flush=True)
+          "graphics driver. If this PC has one, run the Oniflow installer again to get the right engine. "
+          f"{OTHER_GPUS}", flush=True)
     raise SystemExit(3)
 
 
@@ -259,7 +165,7 @@ if not _gpus:
     _names = ", ".join(torch.cuda.get_device_name(index) for index in range(torch.cuda.device_count()))
     print(f"ERROR: The Oniflow engine on this PC was installed for a different graphics card than "
           f"{_names}. Run the Oniflow installer again to get the right one. "
-          f"Oniflow needs {SUPPORTED_GPUS}.", flush=True)
+          f"This model needs {SUPPORTED_GPUS}. {OTHER_GPUS}", flush=True)
     raise SystemExit(3)
 # A graphics card before built-in graphics, then the most memory.
 _gpu = max(_gpus, key=lambda index: (not getattr(torch.cuda.get_device_properties(index), "is_integrated", False),
@@ -372,17 +278,6 @@ def protect_interpolated_object(mid_frame, previous_frame, next_frame, mask, tim
     protected = mid_frame.astype(np.float32) * (1.0 - mask) + source_frame.astype(np.float32) * mask
     return np.clip(protected, 0, 255).astype(np.uint8)
 
-# A cut also changes the colours on screen; fast motion in the same shot mostly does not.
-SCENE_COLOR_CHANGE = 0.4
-
-def color_change(previous_frame, next_frame):
-    """Share of the colour distribution that differs: 0 = same colours, 1 = none in common."""
-    def histogram(frame):
-        small = cv2.resize(frame, (320, 180), interpolation=cv2.INTER_AREA).astype(np.int32) // 32
-        bins = small[..., 0] * 64 + small[..., 1] * 8 + small[..., 2]
-        return np.bincount(bins.ravel(), minlength=512) / bins.size
-    return 0.5 * float(np.abs(histogram(previous_frame) - histogram(next_frame)).sum())
-
 def motion_compensated_difference(I0, I1, flow01, flow10):
     """Mean difference left after moving each frame onto the other with the model's flow.
 
@@ -395,24 +290,8 @@ def motion_compensated_difference(I0, I1, flow01, flow10):
     difference10 = (backward_warp(img0, flow10.float()) - img1).abs().mean()
     return float((difference01 + difference10) / 2)
 
-def is_scene_cut(motion_difference, color_difference, threshold):
-    return motion_difference >= threshold or (
-        motion_difference >= 0.75 * threshold and color_difference >= SCENE_COLOR_CHANGE
-    )
-
 def make_inference(I0, I1, reuse_things, timesteps):
     return [model.inference(I0, I1, reuse_things, timestep) for timestep in timesteps]
-
-def output_frame_step(source_fps, output_fps, multi):
-    """Distance between output frames, measured in source frames.
-
-    Integer multipliers keep the exact 1/multi steps. Any other target, such
-    as 23.976 -> 60 fps, places each output frame at its true time between two
-    source frames and interpolates at that point.
-    """
-    if abs(source_fps * multi - output_fps) <= 0.02:
-        return Fraction(1, multi)
-    return Fraction(exact_rate(source_fps)) / Fraction(exact_rate(output_fps))
 
 def pad_image(img):
     if(args.fp16):

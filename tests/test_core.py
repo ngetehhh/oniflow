@@ -1,3 +1,5 @@
+import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -122,6 +124,35 @@ class CoreTests(unittest.TestCase):
         self.assertIn("VFI_BATCH_ITEM", engine)
         self.assertIn('"batch", str(manifest)', gui)
 
+    def test_stopped_batch_keeps_finished_clips(self):
+        """The engine stops during clip 3: clips 1 and 2 are already saved."""
+        import tempfile
+        from unittest.mock import patch
+
+        info = MODULE.VideoInfo(640, 360, 24.0, 1.0, 24, "h264", "yuv420p", False, False)
+        config = {"gmfss_anime": {"command": ["python", "engine.py", "--output", "{output}"]}}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            jobs = [(root / f"{n}.mp4", root / f"{n}-out.mp4", 48.0) for n in (1, 2, 3)]
+
+            def engine(command, capture=False, cwd=None, on_line=None):
+                items = json.loads(Path(command[command.index("--batch-manifest") + 1]).read_text(encoding="utf-8"))
+                for number, item in enumerate(items, 1):
+                    on_line(f"VFI_BATCH_ITEM {number} {len(items)}\n")
+                    if number == 3:
+                        raise subprocess.CalledProcessError(1, command)
+                    Path(item["output"]).write_text(f"clip {number}")
+
+            with patch.object(MODULE, "probe_video", return_value=info), \
+                 patch.object(MODULE, "validate_engine_command"), \
+                 patch.object(MODULE, "run_command", engine), \
+                 patch.object(MODULE, "mux_final", lambda silent, source, output, *rest: output.write_text(silent.read_text())):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    MODULE.interpolate_gmfss_batch(jobs, config, "gmfss", "anime", 1.0, None, None, root / "tmp",
+                                                   False, 1, "auto", 0, "standard")
+            self.assertEqual([output.read_text() if output.exists() else None for _, output, _ in jobs],
+                             ["clip 1", "clip 2", None])
+
     def test_atempo_filter_supports_ten_times_slow_motion(self):
         self.assertEqual(MODULE.atempo_filter(0.1), "atempo=0.5,atempo=0.5,atempo=0.5,atempo=0.8")
 
@@ -142,7 +173,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(MODULE.exact_rate(59.94005994), "60000/1001")
         self.assertEqual(MODULE.exact_rate(60.0), "60/1")
         self.assertEqual(MODULE.exact_rate(12.5), "25/2")
-        engine = (ROOT / "work" / "GMFSS_Fortuna" / "inference_video.py").read_text(encoding="utf-8")
+        engine = (ROOT / "work" / "GMFSS_Fortuna" / "engine_video.py").read_text(encoding="utf-8")
         self.assertIn('"-r", exact_rate(fps)', engine)
 
     def test_any_target_fps_is_accepted(self):
@@ -154,7 +185,7 @@ class CoreTests(unittest.TestCase):
 
     def test_scene_cut_rule_separates_cuts_from_fast_motion(self):
         import ast
-        engine = (ROOT / "work" / "GMFSS_Fortuna" / "inference_video.py").read_text(encoding="utf-8")
+        engine = (ROOT / "work" / "GMFSS_Fortuna" / "engine_video.py").read_text(encoding="utf-8")
         tree = ast.parse(engine)
         wanted = [node for node in tree.body
                   if isinstance(node, ast.FunctionDef) and node.name == "is_scene_cut"
