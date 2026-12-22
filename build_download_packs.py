@@ -5,18 +5,18 @@ weights go into zip packs that Setup downloads from the GitHub release and extra
 (Inno Setup's [Files] download + extractarchive flags). Each pack stays well under
 GitHub's 2 GiB asset limit, and is named after a digest of its content.
 
-PyTorch (torch, torchvision, torchaudio) comes in two builds, each in packs of its own:
-the release's own for GTX 16 / RTX 20-series and newer, and an older build that still
-has code for GTX 900 / 10-series cards. Setup checks the card and downloads one of them
-(the TorchPack check in installer.iss).
+PyTorch comes in three builds, each in packs of its own: the release's own for GTX 16 /
+RTX 20-series and newer, an older one that still has code for GTX 10-series cards, and
+AMD's ROCm build for Radeon RX 9000-series cards. Setup checks the card and downloads
+one of them (TorchBuild and TorchPack in installer.iss).
 
 Writes installer-output\\packs\\*.zip and installer-output\\packs.iss, which
 installer.iss includes.
 
-    python build_download_packs.py <release dir> <legacy torch dir>
+    python build_download_packs.py <release dir> <legacy torch dir> <amd torch dir>
 
-<legacy torch dir> holds the older build's packages, as a site-packages folder would
-(build_legacy_torch.py makes it). installer.iss sets PackBaseUrl, the release the packs
+The torch dirs hold the extra builds' packages, as a site-packages folder would
+(build_extra_torch.py makes them). installer.iss sets PackBaseUrl, the release the packs
 are downloaded from.
 """
 from __future__ import annotations
@@ -38,7 +38,9 @@ UNUSED_MODELS = {"train_log", "train_log_live"}
 PACKED = ("work/python-runtime/", "tools/", "work/GMFSS_Fortuna/train_log")
 SITE_PACKAGES = "work/python-runtime/Lib/site-packages/"
 # sympy: PyTorch 2.8 needs it (the release's PyTorch does not, so the runtime leaves it out).
-TORCH_DISTRIBUTIONS = ("torch", "torchvision", "torchaudio", "sympy")
+# rocm*: AMD's runtime libraries for the ROCm build.
+TORCH_DISTRIBUTIONS = ("torch", "torchvision", "torchaudio", "sympy", "rocm", "rocm_sdk_core",
+                       "rocm_sdk_libraries_gfx120x_all")
 
 
 def torch_tops(site_packages: Path) -> set[str]:
@@ -113,53 +115,45 @@ def raw_bytes(files: list[tuple[Path, str]]) -> int:
 
 def main() -> int:
     release = Path(sys.argv[1]).resolve()
-    legacy = Path(sys.argv[2]).resolve()
-    modern_tops = torch_tops(release / SITE_PACKAGES)
-    legacy_tops = torch_tops(legacy)
-    if not modern_tops or not legacy_tops:
-        raise SystemExit("PyTorch packages not found in the release or the legacy folder.")
+    extra = {"legacy": Path(sys.argv[2]).resolve(), "amd": Path(sys.argv[3]).resolve()}
+    tops = {"modern": torch_tops(release / SITE_PACKAGES)}
+    tops.update({build: torch_tops(folder) for build, folder in extra.items()})
+    if not all(tops.values()):
+        raise SystemExit(f"PyTorch packages not found for: {[build for build, found in tops.items() if not found]}")
 
     common: list[tuple[Path, str]] = []
-    modern: list[tuple[Path, str]] = []
+    builds: dict[str, list[tuple[Path, str]]] = {"modern": []}
     for path in sorted(release.rglob("*")):
         relative = path.relative_to(release).as_posix()
         if not path.is_file() or not packed(relative):
             continue
         top = relative[len(SITE_PACKAGES):].split("/", 1)[0] if relative.startswith(SITE_PACKAGES) else ""
-        (modern if top in modern_tops else common).append((path, relative))
-    legacy_files = [
-        (path, SITE_PACKAGES + path.relative_to(legacy).as_posix())
-        for path in sorted(legacy.rglob("*"))
-        if path.is_file() and path.relative_to(legacy).parts[0] in legacy_tops and "__pycache__" not in path.parts
-    ]
+        (builds["modern"] if top in tops["modern"] else common).append((path, relative))
+    for build, folder in extra.items():
+        builds[build] = [
+            (path, SITE_PACKAGES + path.relative_to(folder).as_posix())
+            for path in sorted(folder.rglob("*"))
+            if path.is_file() and path.relative_to(folder).parts[0] in tops[build] and "__pycache__" not in path.parts
+        ]
 
-    # (packs, Check) for each kind. TorchPack also clears the other build's files first.
-    kinds = [
-        (split(common, "Oniflow-Data"), "PackMissing('{name}')"),
-        (split(modern, "Oniflow-Torch"), "TorchPack('{name}', False)"),
-        (split(legacy_files, "Oniflow-TorchLegacy"), "TorchPack('{name}', True)"),
+    # (packs, Check) for each kind. TorchPack also clears the other builds' files first.
+    prefixes = {"modern": "Oniflow-Torch", "legacy": "Oniflow-TorchLegacy", "amd": "Oniflow-TorchAMD"}
+    kinds = [(split(common, "Oniflow-Data"), "PackMissing('{name}')")] + [
+        (split(files, prefixes[build]), f"TorchPack('{{name}}', '{build}')") for build, files in builds.items()
     ]
     OUTPUT.mkdir(parents=True, exist_ok=True)
     for old in OUTPUT.glob("*"):
         old.unlink()
     jobs = [pack for packs, _ in kinds for pack in packs]
-    with ProcessPoolExecutor(max_workers=len(jobs)) as pool:
+    with ProcessPoolExecutor(max_workers=min(len(jobs), 12)) as pool:
         sizes = dict(pool.map(write_pack, jobs))
 
-    # Space for the common files plus the bigger of the two PyTorch builds.
-    raw_total = raw_bytes(common) + max(raw_bytes(modern), raw_bytes(legacy_files))
-    torch_names = {
-        "modern": [name for name, _ in kinds[1][0]],
-        "legacy": [name for name, _ in kinds[2][0]],
-    }
-    lines = [
-        "; Generated by build_download_packs.py. Do not edit.",
-        f"#define PackRawBytes {raw_total}",
-        f'#define ModernTorchPacks "{",".join(torch_names["modern"])}"',
-        f'#define LegacyTorchPacks "{",".join(torch_names["legacy"])}"',
-        f'#define TorchTops "{",".join(sorted(modern_tops | legacy_tops))}"',
-        "[Files]",
-    ]
+    # Space for the common files plus the biggest PyTorch build.
+    raw_total = raw_bytes(common) + max(raw_bytes(files) for files in builds.values())
+    lines = ["; Generated by build_download_packs.py. Do not edit.", f"#define PackRawBytes {raw_total}"]
+    for (packs, _), build in zip(kinds[1:], builds):
+        lines.append(f'#define TorchPacks_{build} "{",".join(name for name, _ in packs)}"')
+    lines += [f'#define TorchTops "{",".join(sorted(set().union(*tops.values())))}"', "[Files]"]
     for packs, check in kinds:
         for name, _ in packs:
             digest = sha256(OUTPUT / f"{name}.zip")
@@ -170,8 +164,8 @@ def main() -> int:
             )
             print(f"{name}.zip  {sizes[name] / 1e6:,.0f} MB  {digest}")
     ISS.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"{len(common)} common, {len(modern)} modern PyTorch, {len(legacy_files)} legacy PyTorch files; "
-          f"{raw_total / 1e9:.2f} GB raw at most, {len(jobs)} packs")
+    counts = ", ".join(f"{len(files)} {build}" for build, files in builds.items())
+    print(f"{len(common)} common files, PyTorch files: {counts}; {raw_total / 1e9:.2f} GB raw at most, {len(jobs)} packs")
     return 0
 
 

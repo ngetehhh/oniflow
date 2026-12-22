@@ -26,10 +26,13 @@ if (-not (Test-Path $Python)) {
 if ($LASTEXITCODE -ne 0) { throw "Release security audit failed. Rebuild the portable package first." }
 
 if (-not $ReusePacks) {
-    # The older PyTorch build for GTX 900 / 10-series cards, made by build_legacy_torch.py.
-    $LegacyTorch = Join-Path $Root "legacy-torch\site-packages"
-    if (-not (Test-Path $LegacyTorch)) { throw "Run build_legacy_torch.py first: $LegacyTorch is missing." }
-    & $Python (Join-Path $Root "build_download_packs.py") (Join-Path $Root "release\Oniflow") $LegacyTorch
+    # The extra PyTorch builds (GTX 10-series, AMD), made by build_extra_torch.py.
+    $ExtraTorch = foreach ($Build in "legacy", "amd") {
+        $Folder = Join-Path $Root "$Build-torch\site-packages"
+        if (-not (Test-Path $Folder)) { throw "Run build_extra_torch.py $Build first: $Folder is missing." }
+        $Folder
+    }
+    & $Python (Join-Path $Root "build_download_packs.py") (Join-Path $Root "release\Oniflow") @ExtraTorch
     if ($LASTEXITCODE -ne 0) { throw "Building the download packs failed." }
 }
 

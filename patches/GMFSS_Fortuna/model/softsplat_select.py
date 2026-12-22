@@ -14,6 +14,8 @@ from model.softsplat_torch import softsplat as torch_softsplat
 def _load_cuda_softsplat():
     if not torch.cuda.is_available():
         return None, "CUDA unavailable"
+    if torch.version.hip:
+        return None, "AMD GPU, the kernel is CUDA only"
     try:
         from model.softsplat import softsplat as cuda_softsplat
 

@@ -534,11 +534,27 @@ def mux_final(
             fallback[audio_codec_index + 1:audio_codec_index + 1] = ["-q:a", "2"]
             run_command(fallback)
 
+    def amf_variant(nvenc_command: list[str], nvenc_codec: str) -> list[str]:
+        """The same codec on an AMD card's encoder (AMF), at the same quality number."""
+        amf_command = replace_option(nvenc_command, "-c:v", nvenc_codec.replace("_nvenc", "_amf"))
+        amf_command = remove_command_options(amf_command, {"-preset", "-cq", "-multipass", "-tune"})
+        quality = str(encoder.get("cq", 10))
+        output_argument = amf_command.pop()
+        amf_command.extend(["-quality", "quality", "-rc", "cqp", "-qp_i", quality, "-qp_p", quality, output_argument])
+        return amf_command
+
     attempts = [("configured encoder", command)]
+    if codec.endswith("_nvenc"):
+        amf_command = amf_variant(command, codec)
+        if codec == "h264_nvenc":
+            amf_command = replace_option(amf_command, "-pix_fmt", "yuv420p")  # AMF H.264 is 8-bit only
+        attempts.append(("AMD AMF encoder", amf_command))
     if is_mp4 and codec == "av1_nvenc":
         h264_command = replace_option(command, "-c:v", "h264_nvenc")
         h264_command = replace_option(h264_command, "-pix_fmt", "yuv420p")
         attempts.append(("H.264 NVENC fallback", h264_command))
+        # AMD cards before the RX 7000-series have no AV1 encoder.
+        attempts.append(("H.264 AMD AMF fallback", amf_variant(h264_command, "h264_nvenc")))
 
         software_command = replace_option(h264_command, "-c:v", "libx264")
         software_command = replace_option(software_command, "-preset", "medium")
@@ -644,6 +660,8 @@ def interpolate_gmfss(
         run_command(command, cwd=cwd)
     except subprocess.CalledProcessError as exc:
         error_output = str(exc.output or "").lower()
+        if exc.returncode == 3:
+            raise  # The engine found no GPU it can use and said why; another try would too.
         if "out of memory" in error_output and scale > 0.5:
             print("VFI_NOTICE GPU memory limit reached; retrying at motion scale 0.5", flush=True)
             silent_video.unlink(missing_ok=True)

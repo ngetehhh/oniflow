@@ -1589,6 +1589,7 @@ class AnimeVfiPro:
         self.started_at = 0.0
         self.paused = False
         self.device_caps: dict[str, object] = {}
+        self.amd_gpu: str | None = None  # set by the device check when the PC has a Radeon card
         self.available_backend_ids = available_backends(load_config(BASE_CONFIG_PATH))
         self.backend_labels = {backend: backend_label(backend) for backend in self.available_backend_ids}
         default_backend_label = str(self.settings.get("default_backend", self.backend_labels[self.available_backend_ids[0]]))
@@ -3892,12 +3893,30 @@ try {
                 "encoders": supported,
             }))
         except FileNotFoundError:
-            # nvidia-smi comes with every NVIDIA driver.
-            self.events.put(("log", "WARNING: No NVIDIA graphics driver was found. Oniflow needs an NVIDIA GeForce "
-                             "GTX 10-series or newer card with a current NVIDIA driver; "
-                             "AMD and Intel graphics are not supported."))
+            # nvidia-smi comes with every NVIDIA driver, so this PC has none.
+            radeon = next((name for name in self._graphics_card_names() if "radeon" in name.lower()), None)
+            if radeon:
+                self.amd_gpu = radeon
+                self.events.put(("log", f"Device check: {radeon} | AMD support is experimental: GMFSS and RIFE run "
+                                 "on ROCm (Radeon RX 9000-series), videos are encoded with AMD AMF."))
+            else:
+                self.events.put(("log", "WARNING: No NVIDIA graphics driver was found. Oniflow needs an NVIDIA "
+                                 "GeForce GTX 10-series or newer card, or an AMD Radeon RX 9000-series card, "
+                                 "with a current graphics driver."))
         except Exception as exc:
             self.events.put(("log", f"Device compatibility check failed: {exc}"))
+
+    @staticmethod
+    def _graphics_card_names() -> list[str]:
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "(Get-CimInstance Win32_VideoController).Name"],
+                capture_output=True, text=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
     @staticmethod
     def _friendly_error(line: str) -> str:
@@ -3995,7 +4014,7 @@ try {
             name, util, used, total = [part.strip() for part in result.stdout.split(",")]
             text = f"{name}  |  GPU {util}%  |  VRAM {used}/{total} MB"
         except Exception:
-            text = "GPU unavailable"
+            text = self.amd_gpu or "GPU unavailable"
         self.events.put(("gpu", text))
 
     def _log(self, text: str) -> None:

@@ -521,7 +521,10 @@ class ProductTests(unittest.TestCase):
 
         installer = (ROOT / "installer.iss").read_text(encoding="utf-8")
         self.assertIn("--query-gpu=compute_cap", installer)
-        self.assertIn("function TorchPack(Name: String; Legacy: Boolean)", installer)
+        self.assertIn("function TorchPack(Name: String; Build: String)", installer)
+        self.assertIn("RADEON RX 90", installer)
+        for build in ("modern", "legacy", "amd"):
+            self.assertIn("{#TorchPacks_" + build + "}", installer)
         self.assertIn("{param:TORCH|}", installer)
         with tempfile.TemporaryDirectory() as folder:
             record = Path(folder) / "torchvision-0.23.0.dist-info" / "RECORD"

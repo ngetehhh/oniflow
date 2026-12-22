@@ -69,29 +69,33 @@ begin
   Result := not FileExists(ExpandConstant('{app}\work\packs\' + Name));
 end;
 
-// PyTorch comes in two builds (see build_download_packs.py): the current one for GTX 16 /
-// RTX 20-series and newer, and an older one that still runs on GTX 900 / 10-series cards.
+// PyTorch comes in three builds (see build_download_packs.py): 'modern' for GTX 16 /
+// RTX 20-series and newer, 'legacy' that still runs on GTX 10-series cards, and 'amd'
+// (ROCm) for Radeon RX 9000-series cards.
 var
-  GpuChecked, LegacyGpu, TorchChecked, TorchReset: Boolean;
+  BuildChecked, TorchChecked, TorchReset: Boolean;
+  ChosenBuild: String;
 
-// The first NVIDIA card's compute capability, from nvidia-smi. No card or no driver
-// counts as a current card: Oniflow then explains what is missing when it runs.
-function IsLegacyGpu: Boolean;
+// From the first NVIDIA card's compute capability (nvidia-smi), else from the names of
+// the graphics adapters. No supported card counts as 'modern': Oniflow then explains
+// what is missing when it runs.
+function TorchBuild: String;
 var
-  Output: String;
+  Output, Name: String;
   Lines: TArrayOfString;
-  ResultCode, Dot, Major, Minor: Integer;
+  ResultCode, Dot, Major, Minor, I: Integer;
 begin
-  if not GpuChecked then
+  if not BuildChecked then
   begin
-    GpuChecked := True;
-    LegacyGpu := False;
+    BuildChecked := True;
+    ChosenBuild := 'modern';
     Output := ExpandConstant('{tmp}\oniflow-gpu.txt');
-    // /TORCH=legacy or /TORCH=current on the command line overrides the check.
-    if CompareText(ExpandConstant('{param:TORCH|}'), 'legacy') = 0 then
-      LegacyGpu := True
-    else if CompareText(ExpandConstant('{param:TORCH|}'), 'current') = 0 then
-      LegacyGpu := False
+    // /TORCH=current, /TORCH=legacy or /TORCH=amd on the command line overrides the check.
+    Name := Lowercase(ExpandConstant('{param:TORCH|}'));
+    if (Name = 'legacy') or (Name = 'amd') then
+      ChosenBuild := Name
+    else if Name = 'current' then
+      ChosenBuild := 'modern'
     else if Exec(ExpandConstant('{cmd}'), '/c nvidia-smi --query-gpu=compute_cap --format=csv,noheader > "' + Output + '" 2>nul',
             '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0)
        and LoadStringsFromFile(Output, Lines) and (GetArrayLength(Lines) > 0) then
@@ -101,12 +105,22 @@ begin
       begin
         Major := StrToIntDef(Trim(Copy(Lines[0], 1, Dot - 1)), 99);
         Minor := StrToIntDef(Trim(Copy(Lines[0], Dot + 1, 9)), 99);
-        LegacyGpu := (Major < 7) or ((Major = 7) and (Minor < 5));
+        if (Major < 7) or ((Major = 7) and (Minor < 5)) then ChosenBuild := 'legacy';
+      end;
+    end
+    else if Exec(ExpandConstant('{cmd}'), '/c powershell -NoProfile -Command "(Get-CimInstance Win32_VideoController).Name" > "' + Output + '" 2>nul',
+            '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and LoadStringsFromFile(Output, Lines) then
+    begin
+      for I := 0 to GetArrayLength(Lines) - 1 do
+      begin
+        Log('Graphics adapter: ' + Lines[I]);
+        // Radeon RX 9060 / 9070 (gfx120X), the chips AMD's build for Oniflow covers.
+        if Pos('RADEON RX 90', Uppercase(Lines[I])) > 0 then ChosenBuild := 'amd';
       end;
     end;
-    Log('NVIDIA compute capability check: legacy PyTorch build = ' + IntToStr(Ord(LegacyGpu)));
+    Log('PyTorch build for this PC: ' + ChosenBuild);
   end;
-  Result := LegacyGpu;
+  Result := ChosenBuild;
 end;
 
 function SplitList(Text: String): TArrayOfString;
@@ -133,7 +147,9 @@ begin
   if not TorchChecked then
   begin
     TorchChecked := True;
-    if IsLegacyGpu then Names := SplitList('{#LegacyTorchPacks}') else Names := SplitList('{#ModernTorchPacks}');
+    if TorchBuild = 'legacy' then Names := SplitList('{#TorchPacks_legacy}')
+    else if TorchBuild = 'amd' then Names := SplitList('{#TorchPacks_amd}')
+    else Names := SplitList('{#TorchPacks_modern}');
     TorchReset := False;
     for I := 0 to GetArrayLength(Names) - 1 do
       if PackMissing(Names[I]) then TorchReset := True;
@@ -141,12 +157,12 @@ begin
   Result := TorchReset;
 end;
 
-function TorchPack(Name: String; Legacy: Boolean): Boolean;
+function TorchPack(Name: String; Build: String): Boolean;
 begin
-  Result := (IsLegacyGpu = Legacy) and NeedTorch;
+  Result := (TorchBuild = Build) and NeedTorch;
 end;
 
-// Before a PyTorch build goes in, remove whichever build is there, so the two never mix.
+// Before a PyTorch build goes in, remove whichever build is there, so they never mix.
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Names: TArrayOfString;
@@ -160,7 +176,7 @@ begin
       DelTree(ExpandConstant('{app}\work\python-runtime\Lib\site-packages\') + Names[I], True, True, True);
       DeleteFile(ExpandConstant('{app}\work\python-runtime\Lib\site-packages\') + Names[I]);
     end;
-    Names := SplitList('{#ModernTorchPacks},{#LegacyTorchPacks}');
+    Names := SplitList('{#TorchPacks_modern},{#TorchPacks_legacy},{#TorchPacks_amd}');
     for I := 0 to GetArrayLength(Names) - 1 do
       DeleteFile(ExpandConstant('{app}\work\packs\') + Names[I]);
   end;

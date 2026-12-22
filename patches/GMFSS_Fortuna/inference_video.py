@@ -36,6 +36,7 @@ import skvideo.io
 # Measured at 1080p 8x: HEVC NVENC qp 8 gives final VMAF 97.9 vs 95.5 for mp4v.
 INTERMEDIATE_ENCODERS = (
     ["-c:v", "hevc_nvenc", "-preset", "p1", "-rc", "constqp", "-qp", "8"],
+    ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "8", "-qp_p", "8"],
     ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "6"],
 )
 _intermediate_encoder = None
@@ -223,13 +224,14 @@ if not args.img is None:
 
 # On the CPU these models take about a minute per frame, so stop with a clear reason
 # instead of running for hours.
+SUPPORTED_GPUS = "an NVIDIA GeForce GTX 10-series or newer card, or an AMD Radeon RX 9000-series card"
 if not torch.cuda.is_available():
-    print("ERROR: No NVIDIA GPU is available to Oniflow. It needs an NVIDIA GeForce GTX 10-series "
-          "or newer card with a current NVIDIA driver. AMD and Intel graphics are not supported.", flush=True)
+    print(f"ERROR: No supported GPU is available to Oniflow. It needs {SUPPORTED_GPUS}, with a current "
+          "graphics driver. If this PC has one, run the Oniflow installer again to get the right engine.", flush=True)
     raise SystemExit(3)
 
 
-def _gpu_supported(capability, architectures):
+def _cuda_code_for(capability, architectures):
     """True when this PyTorch build has code for the card: a binary for the same major
     version at or below its minor version, or PTX it can compile from."""
     for architecture in architectures:
@@ -244,12 +246,28 @@ def _gpu_supported(capability, architectures):
     return False
 
 
-if not _gpu_supported(torch.cuda.get_device_capability(0), torch.cuda.get_arch_list()):
+def _gpu_supported(index):
+    if torch.version.hip:
+        # ROCm builds name the AMD chips they carry code for, such as gfx1200 (RX 9060 XT).
+        return torch.cuda.get_device_properties(index).gcnArchName.split(":")[0] in torch.cuda.get_arch_list()
+    return _cuda_code_for(torch.cuda.get_device_capability(index), torch.cuda.get_arch_list())
+
+
+# ROCm also lists the graphics built into AMD processors, sometimes first.
+_gpus = [index for index in range(torch.cuda.device_count()) if _gpu_supported(index)]
+if not _gpus:
+    _names = ", ".join(torch.cuda.get_device_name(index) for index in range(torch.cuda.device_count()))
     print(f"ERROR: The Oniflow engine on this PC was installed for a different graphics card than "
-          f"{torch.cuda.get_device_name(0)}. Run the Oniflow installer again to get the right one. "
-          "Oniflow needs an NVIDIA GeForce GTX 10-series or newer card.", flush=True)
+          f"{_names}. Run the Oniflow installer again to get the right one. "
+          f"Oniflow needs {SUPPORTED_GPUS}.", flush=True)
     raise SystemExit(3)
-if args.amp and torch.cuda.get_device_capability(0) < (7, 0):
+# A graphics card before built-in graphics, then the most memory.
+_gpu = max(_gpus, key=lambda index: (not getattr(torch.cuda.get_device_properties(index), "is_integrated", False),
+                                     torch.cuda.get_device_properties(index).total_memory))
+torch.cuda.set_device(_gpu)
+print(f"VFI_NOTICE GPU: {torch.cuda.get_device_name(_gpu)} "
+      f"({'ROCm ' + torch.version.hip if torch.version.hip else 'CUDA ' + str(torch.version.cuda)})", flush=True)
+if args.amp and not torch.version.hip and torch.cuda.get_device_capability(_gpu) < (7, 0):
     # GTX 10-series cards run half precision far slower than full precision.
     print("VFI_NOTICE mixed precision is off on this GPU, it has no fast half precision", flush=True)
     args.amp = False
