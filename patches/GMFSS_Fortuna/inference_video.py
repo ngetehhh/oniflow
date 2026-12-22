@@ -293,6 +293,14 @@ def motion_compensated_difference(I0, I1, flow01, flow10):
 def make_inference(I0, I1, reuse_things, timesteps):
     return [model.inference(I0, I1, reuse_things, timestep) for timestep in timesteps]
 
+def upload_frame(frame):
+    """RGB frame [H, W, 3] to the GPU as [1, 3, H, W], still 0-255."""
+    return torch.from_numpy(np.ascontiguousarray(frame)).to(device).permute(2, 0, 1).unsqueeze(0).contiguous()
+
+def download_frame(image):
+    """Image from the model, 0-1, back to an RGB frame. The GPU puts the bytes in order."""
+    return (image[0] * 255.).byte().permute(1, 2, 0).contiguous().cpu().numpy()
+
 def pad_image(img):
     if(args.fp16):
         return F.pad(img, padding).half()
@@ -374,8 +382,8 @@ def process_video(user_args):
     writer_thread = threading.Thread(target=clear_write_buffer, args=(args, write_buffer, writer_errors), daemon=True)
     writer_thread.start()
 
-    I1 = torch.from_numpy(np.transpose(lastframe, (2,0,1))).to(device, non_blocking=True).unsqueeze(0)
-    I1 = I1.half() if args.fp16 else I1.float()
+    pixels1 = upload_frame(lastframe)
+    I1 = pixels1.half() if args.fp16 else pixels1.float()
     I1 = I1 / 255.
     I1 = F.interpolate(I1, (ph, pw), mode='bilinear', align_corners=False)
     temp = None
@@ -388,9 +396,9 @@ def process_video(user_args):
             frame = read_buffer.get()
         if frame is None:
             break
-        I0 = I1
-        I1 = torch.from_numpy(np.transpose(frame, (2,0,1))).to(device, non_blocking=True).unsqueeze(0)
-        I1 = I1.half() if args.fp16 else I1.float()
+        I0, pixels0 = I1, pixels1
+        pixels1 = upload_frame(frame)
+        I1 = pixels1.half() if args.fp16 else pixels1.float()
         I1 = I1 / 255.
         I1 = F.interpolate(I1, (ph, pw), mode='bilinear', align_corners=False)
 
@@ -402,7 +410,7 @@ def process_video(user_args):
         writes_source_frame = bool(timesteps) and timesteps[0] == 0
         mid_timesteps = [float(t) for t in timesteps if t != 0]
 
-        frame_difference = float(np.mean(np.abs(lastframe.astype(np.float32) - frame.astype(np.float32))) / 255.0)
+        frame_difference = float((pixels1.float() - pixels0.float()).abs().mean() / 255.0)
         protection_mask = None
         if not mid_timesteps:
             output = []
@@ -430,7 +438,7 @@ def process_video(user_args):
             if writes_source_frame:
                 write_buffer.put(np.concatenate((lastframe, lastframe), 1))
             for timestep, mid in zip(mid_timesteps, output):
-                mid = (((mid[0] * 255.).byte().cpu().numpy().transpose(1, 2, 0)))
+                mid = download_frame(mid)
                 mid = protect_interpolated_object(mid[:h, :w], lastframe, frame, protection_mask, timestep)
                 write_buffer.put(np.concatenate((lastframe, mid[:h, :w]), 1))
         else:
@@ -438,7 +446,7 @@ def process_video(user_args):
                 write_buffer.put(lastframe)
             for timestep, mid in zip(mid_timesteps, output):
                 mid = F.interpolate(mid, (h, w), mode='bilinear', align_corners=False)
-                mid = (((mid[0] * 255.).byte().cpu().numpy().transpose(1, 2, 0)))
+                mid = download_frame(mid)
                 mid = protect_interpolated_object(mid, lastframe, frame, protection_mask, timestep)
                 write_buffer.put(mid)
         pbar.update(1)

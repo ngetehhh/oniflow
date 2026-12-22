@@ -192,7 +192,9 @@ class ProductTests(unittest.TestCase):
         self.assertIn("protect_interpolated_object", override)
         self.assertIn('"patches\\GMFSS_Fortuna"', setup)
         for name in ("inference_video.py", "engine_video.py", "rife_vulkan.py", "model/softsplat.py",
-                     "model/softsplat_select.py", "model/RIFE_infer.py"):
+                     "model/softsplat_select.py", "model/RIFE_infer.py", "model/GMFSS_infer_u.py",
+                     "model/gmflow/gmflow.py", "model/gmflow/matching.py", "model/gmflow/transformer.py",
+                     "model/gmflow/utils.py"):
             tracked = ROOT / "patches" / "GMFSS_Fortuna" / name
             self.assertEqual(tracked.read_bytes(), (backend / name).read_bytes(), name)
         self.assertIn("weights_only=True", union)
