@@ -514,6 +514,23 @@ class ProductTests(unittest.TestCase):
         self.assertIn('installer-output\\SHA256SUMS.txt', build_installer)
         self.assertLess(build_installer.index("sign_oniflow.ps1"), build_installer.index("Get-FileHash"))
 
+    def test_installer_picks_one_pytorch_build_by_graphics_card(self):
+        import tempfile
+
+        import build_download_packs as packs
+
+        installer = (ROOT / "installer.iss").read_text(encoding="utf-8")
+        self.assertIn("--query-gpu=compute_cap", installer)
+        self.assertIn("function TorchPack(Name: String; Legacy: Boolean)", installer)
+        self.assertIn("{param:TORCH|}", installer)
+        with tempfile.TemporaryDirectory() as folder:
+            record = Path(folder) / "torchvision-0.23.0.dist-info" / "RECORD"
+            record.parent.mkdir()
+            # torchvision writes its RECORD with backslashes.
+            record.write_text("torchvision\\__init__.py,sha256=x,1\ntorchvision-0.23.0.dist-info/RECORD,,\n"
+                              "../../Scripts/x.exe,,\n", encoding="utf-8")
+            self.assertEqual(packs.torch_tops(Path(folder)), {"torchvision", "torchvision-0.23.0.dist-info"})
+
     def test_installer_downloads_the_heavy_files_it_leaves_out(self):
         import build_download_packs as packs
 

@@ -3894,7 +3894,7 @@ try {
         except FileNotFoundError:
             # nvidia-smi comes with every NVIDIA driver.
             self.events.put(("log", "WARNING: No NVIDIA graphics driver was found. Oniflow needs an NVIDIA GeForce "
-                             "GTX 16-series, RTX 20-series or newer card with a current NVIDIA driver; "
+                             "GTX 10-series or newer card with a current NVIDIA driver; "
                              "AMD and Intel graphics are not supported."))
         except Exception as exc:
             self.events.put(("log", f"Device compatibility check failed: {exc}"))
