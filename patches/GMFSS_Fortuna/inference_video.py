@@ -221,7 +221,39 @@ assert args.scale in [0.25, 0.5, 0.75, 1.0, 2.0, 4.0]
 if not args.img is None:
     args.png = True
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+# On the CPU these models take about a minute per frame, so stop with a clear reason
+# instead of running for hours.
+if not torch.cuda.is_available():
+    print("ERROR: No NVIDIA GPU is available to Oniflow. It needs an NVIDIA GeForce GTX 10-series "
+          "or newer card with a current NVIDIA driver. AMD and Intel graphics are not supported.", flush=True)
+    raise SystemExit(3)
+
+
+def _gpu_supported(capability, architectures):
+    """True when this PyTorch build has code for the card: a binary for the same major
+    version at or below its minor version, or PTX it can compile from."""
+    for architecture in architectures:
+        kind, _, number = architecture.partition("_")
+        if not number.isdigit():
+            continue
+        built = (int(number[:-1]), int(number[-1]))
+        if kind == "sm" and built[0] == capability[0] and built[1] <= capability[1]:
+            return True
+        if kind == "compute" and built <= capability:
+            return True
+    return False
+
+
+if not _gpu_supported(torch.cuda.get_device_capability(0), torch.cuda.get_arch_list()):
+    print(f"ERROR: The Oniflow engine on this PC was installed for a different graphics card than "
+          f"{torch.cuda.get_device_name(0)}. Run the Oniflow installer again to get the right one. "
+          "Oniflow needs an NVIDIA GeForce GTX 10-series or newer card.", flush=True)
+    raise SystemExit(3)
+if args.amp and torch.cuda.get_device_capability(0) < (7, 0):
+    # GTX 10-series cards run half precision far slower than full precision.
+    print("VFI_NOTICE mixed precision is off on this GPU, it has no fast half precision", flush=True)
+    args.amp = False
+device = torch.device("cuda")
 torch.set_grad_enabled(False)
 if torch.cuda.is_available():
     torch.backends.cudnn.enabled = True
