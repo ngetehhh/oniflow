@@ -3714,7 +3714,7 @@ class AnimeVfiPro:
             if not update_is_newer(update["latest_version"]):
                 if not automatic:
                     self.root.after(0, lambda: messagebox.showinfo(
-                        "Oniflow Update", f"Oniflow {APP_VERSION} is already up to date.", parent=parent
+                        "Oniflow Update", f"Oniflow {APP_VERSION} is already up to date.", parent=self._dialog_parent(parent)
                     ))
                 self.events.put(("log", "No update available."))
                 return
@@ -3724,7 +3724,16 @@ class AnimeVfiPro:
             message = friendly_update_error(exc)
             self.events.put(("log", f"Update check failed: {message}"))
             if not automatic:
-                self.root.after(0, lambda: messagebox.showerror("Oniflow Update", message, parent=parent))
+                self.root.after(0, lambda: messagebox.showerror(
+                "Oniflow Update", message, parent=self._dialog_parent(parent)))
+
+    def _dialog_parent(self, window: ctk.CTkToplevel | None):
+        """The window that asked, or the main one if it was closed in the meantime.
+
+        Tk refuses to show a message on a closed window, which used to cancel the
+        update without a word when Settings was closed during the download.
+        """
+        return window if window is not None and window.winfo_exists() else self.root
 
     def _confirm_update(self, update: dict[str, str], parent: ctk.CTkToplevel | None) -> None:
         notes = update.get("release_notes") or "No release notes were provided."
@@ -3735,7 +3744,7 @@ class AnimeVfiPro:
             f"This will use a {update_label}.\n\n"
             "Download and start the updater now?"
         )
-        if not messagebox.askyesno("Oniflow Update", message, parent=parent):
+        if not messagebox.askyesno("Oniflow Update", message, parent=self._dialog_parent(parent)):
             self._log("Update cancelled by user.")
             return
         if update.get("update_kind") == "patch":
@@ -3749,17 +3758,29 @@ class AnimeVfiPro:
             progress = lambda downloaded, total: self.events.put(("update_progress", (downloaded, total)))
             if update.get("update_kind") == "patch":
                 target = download_update_patch(update, APP_DATA_ROOT / "updates", progress)
-                self.root.after(0, lambda: self._launch_patch_updater(target, update, parent))
             else:
                 target = download_update_installer(update, APP_DATA_ROOT / "updates", progress)
-                self.root.after(0, lambda: self._launch_update_installer(target, parent))
+            self.root.after(0, lambda: self._start_update(target, update, parent))
         except Exception as exc:
             message = str(exc)
             self.events.put(("log", f"Update download failed: {message}"))
             self.events.put(("status", "Update download failed"))
-            self.root.after(0, lambda: messagebox.showerror("Oniflow Update", message, parent=parent))
+            self.root.after(0, lambda: messagebox.showerror(
+                "Oniflow Update", message, parent=self._dialog_parent(parent)))
 
-    def _launch_update_installer(self, installer: Path, parent: ctk.CTkToplevel | None) -> None:
+    def _start_update(self, target: Path, update: dict[str, str], parent: ctk.CTkToplevel | None) -> None:
+        parent = self._dialog_parent(parent)
+        try:
+            if update.get("update_kind") == "patch":
+                self._launch_patch_updater(target, parent)
+            else:
+                self._launch_update_installer(target, parent)
+        except (OSError, RuntimeError) as exc:
+            self._log(f"Update was not installed: {exc}")
+            self.status.set("Update was not installed")
+            messagebox.showerror("Oniflow Update", f"The update was not installed.\n\n{exc}", parent=parent)
+
+    def _launch_update_installer(self, installer: Path, parent) -> None:
         self._log(f"Starting update installer: {installer}")
         messagebox.showinfo(
             "Oniflow Update",
@@ -3776,7 +3797,7 @@ class AnimeVfiPro:
         ])
         self.root.after(1000, self.root.destroy)
 
-    def _launch_patch_updater(self, patch: Path, update: dict[str, str], parent: ctk.CTkToplevel | None) -> None:
+    def _launch_patch_updater(self, patch: Path, parent) -> None:
         script = self._write_patch_updater_script()
         exe_path = self._app_executable_path()
         updater_dir = APP_DATA_ROOT / "updates"
@@ -3812,6 +3833,8 @@ class AnimeVfiPro:
             None,
             0,
         )
+        if result == 5:
+            raise RuntimeError("Windows permission was not given. Check for updates again and choose Yes.")
         if result <= 32:
             raise RuntimeError(f"Windows could not start the patch updater (code {result}).")
         self.root.after(1000, self.root.destroy)

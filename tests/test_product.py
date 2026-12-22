@@ -7,7 +7,7 @@ import hashlib
 import inspect
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +21,43 @@ import runtime_security
 
 
 class ProductTests(unittest.TestCase):
+    def update_app(self):
+        """The real update methods on a bare app whose Settings window can be closed."""
+        class App(anime_vfi_gui.AnimeVfiPro):
+            def __init__(self):
+                self.root, self.status, self.logs = MagicMock(), MagicMock(), []
+
+            def _log(self, message):
+                self.logs.append(message)
+
+            def _write_patch_updater_script(self):
+                return Path("apply.ps1")
+        return App()
+
+    def run_patch_update(self, settings_open, shell_result):
+        app, settings = self.update_app(), MagicMock()
+        settings.winfo_exists.return_value = settings_open
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(anime_vfi_gui, "APP_DATA_ROOT", Path(folder)), \
+                patch.object(anime_vfi_gui, "messagebox") as boxes, \
+                patch.object(anime_vfi_gui.ctypes, "windll") as windll:
+            windll.shell32.ShellExecuteW.return_value = shell_result
+            app._start_update(Path(folder) / "patch.zip", {"update_kind": "patch"}, settings)
+            return app, settings, boxes, windll.shell32.ShellExecuteW
+
+    def test_update_is_installed_when_settings_was_closed_during_the_download(self):
+        for settings_open in (True, False):
+            app, settings, boxes, launch = self.run_patch_update(settings_open, 42)
+            launch.assert_called_once()
+            self.assertIs(boxes.showinfo.call_args.kwargs["parent"], settings if settings_open else app.root)
+            app.root.after.assert_called_once_with(1000, app.root.destroy)
+
+    def test_update_refused_by_windows_is_reported_and_keeps_oniflow_open(self):
+        app, _, boxes, _ = self.run_patch_update(False, 5)
+        boxes.showerror.assert_called_once()
+        self.assertIn("permission was not given", boxes.showerror.call_args.args[1])
+        app.root.after.assert_not_called()
+
     def test_product_documents_exist(self):
         for name in (
             "VERSION",
