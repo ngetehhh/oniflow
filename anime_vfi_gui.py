@@ -25,6 +25,7 @@ import webbrowser
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass
+from ctypes import wintypes
 from pathlib import Path
 import tkinter
 from tkinter import PhotoImage, filedialog, messagebox
@@ -33,7 +34,9 @@ import customtkinter as ctk
 from PIL import Image
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from anime_vfi import PipelineError, available_backends, backend_label, load_config, probe_video
+from anime_vfi import (
+    PipelineError, available_backends, backend_label, load_config, probe_video, remove_abandoned_temp,
+)
 from offline_license import device_id as offline_device_id, verify_license
 from runtime_security import verify_integrity, verify_runtime_access
 
@@ -95,7 +98,7 @@ DEFAULT_SETTINGS = {
     "bg_amount": 40,
     "bg_dim": 35,
 }
-APP_VERSION = "0.9.25-beta"
+APP_VERSION = "0.9.26-beta"
 UPDATE_REQUEST_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "User-Agent": f"Oniflow/{APP_VERSION}",
@@ -1538,6 +1541,57 @@ def run_ae_job(job_path: Path) -> int:
         return subprocess.call(ae_job_command(job, settings, runtime_config), cwd=ROOT, env=engine_environment())
     finally:
         runtime_config.unlink(missing_ok=True)
+
+
+class ProcessEntry(ctypes.Structure):
+    """PROCESSENTRY32W, one row of the Windows process list."""
+
+    _fields_ = [
+        ("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("process_id", wintypes.DWORD),
+        ("heap_id", ctypes.c_size_t), ("module_id", wintypes.DWORD), ("threads", wintypes.DWORD),
+        ("parent_id", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+        ("name", wintypes.WCHAR * 260),
+    ]
+
+
+def suspend_process_tree(process_id: int, suspend: bool) -> None:
+    """Pause or resume a process and everything it started (engine, ffmpeg)."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    kernel32.CreateToolhelp32Snapshot.restype = kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(ctypes.c_uint64)] * 4
+    kernel32.CloseHandle.argtypes = ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+
+    children: dict[int, list[int]] = {}
+    snapshot = kernel32.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    entry = ProcessEntry(size=ctypes.sizeof(ProcessEntry))
+    more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        children.setdefault(entry.parent_id, []).append(entry.process_id)
+        more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    kernel32.CloseHandle(snapshot)
+
+    def visit(current: int, parent_started: int) -> None:
+        handle = kernel32.OpenProcess(0x0800 | 0x1000, False, current)  # SUSPEND_RESUME, QUERY_LIMITED_INFORMATION
+        if not handle:
+            if current == process_id:
+                raise ctypes.WinError(ctypes.get_last_error())
+            return
+        try:
+            times = [ctypes.c_uint64() for _ in range(4)]
+            kernel32.GetProcessTimes(handle, *map(ctypes.byref, times))
+            started = times[0].value
+            # Windows reuses process IDs: one older than its "parent" belongs to another program.
+            if started < parent_started:
+                return
+            (ntdll.NtSuspendProcess if suspend else ntdll.NtResumeProcess)(handle)
+        finally:
+            kernel32.CloseHandle(handle)
+        for child in children.get(current, []):
+            visit(child, started)
+
+    visit(process_id, 0)
 
 
 def build_output_filename(
@@ -3366,6 +3420,9 @@ class AnimeVfiPro:
             self.events.put(("render_status", None))
         finally:
             self.process = None
+            if self.cancelled:
+                temp_dir = str(self.settings["temp_dir"])
+                remove_abandoned_temp(Path(temp_dir) if temp_dir else None)
             self.events.put(("done", failures))
 
     def _finish_batch_item(self, item: QueueItem, output: Path) -> int:
@@ -3833,22 +3890,13 @@ try {
         if not self.process or self.process.poll() is not None:
             return
         try:
-            import psutil
-
-            process = psutil.Process(self.process.pid)
-            children = process.children(recursive=True)
+            suspend_process_tree(self.process.pid, not self.paused)
             if self.paused:
-                for child in reversed(children):
-                    child.resume()
-                process.resume()
                 self.paused = False
                 self.pause_button.configure(text="Pause")
                 self.status.set("Processing resumed")
                 self._log("Processing resumed.")
             else:
-                for child in children:
-                    child.suspend()
-                process.suspend()
                 self.paused = True
                 self.pause_button.configure(text="Resume")
                 self.status.set("Processing paused")

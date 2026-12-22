@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from fractions import Fraction
@@ -23,6 +24,8 @@ from runtime_security import verify_runtime_access
 
 
 SCENE_RE = re.compile(r"pts_time:(?P<time>[0-9.]+)")
+# A job's temporary folder carries the process ID of the job, see remove_abandoned_temp().
+JOB_TEMP_RE = re.compile(r"anime-vfi-job(\d+)-")
 BATCH_ITEM_RE = re.compile(r"VFI_BATCH_ITEM (\d+) ")
 DROP_RE = re.compile(r"\bdrop pts:")
 WINDOWS_CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -615,6 +618,44 @@ def mux_final(
         )
 
 
+def process_running(process_id: int) -> bool:
+    if sys.platform != "win32":
+        return True
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x00100000, False, process_id)  # SYNCHRONIZE
+    if not handle:
+        return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such process
+    try:
+        return kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 0) != 0  # 0: it has ended
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def remove_abandoned_temp(temp_root: Path | None) -> None:
+    """Delete the temporary folders of jobs that were stopped or crashed: their process is gone."""
+    for folder in Path(temp_root or tempfile.gettempdir()).glob("anime-vfi-job*"):
+        match = JOB_TEMP_RE.match(folder.name)
+        if not match or process_running(int(match[1])):
+            continue
+        for _ in range(10):  # A process that was just killed can hold its files a moment longer.
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                break
+            time.sleep(0.2)
+
+
+def make_job_temp(temp_root: Path | None, keep: bool) -> tuple[Path, tempfile.TemporaryDirectory[str] | None]:
+    """The job's temporary folder, and the object that deletes it unless it is to be kept."""
+    if temp_root:
+        temp_root.mkdir(parents=True, exist_ok=True)
+    remove_abandoned_temp(temp_root)
+    if keep:
+        return Path(tempfile.mkdtemp(prefix="anime-vfi-kept-", dir=temp_root)), None
+    owner = tempfile.TemporaryDirectory(prefix=f"anime-vfi-job{os.getpid()}-", dir=temp_root)
+    return Path(owner.name), owner
+
+
 def interpolate_gmfss(
     input_path: Path,
     output_path: Path,
@@ -639,14 +680,7 @@ def interpolate_gmfss(
         raise PipelineError(
             f"Isi {profile_name}.command di config.json dengan perintah implementasi {backend_label(backend)} Anda."
         )
-    temp_owner = None
-    if temp_root:
-        temp_root.mkdir(parents=True, exist_ok=True)
-    if keep_temp:
-        temp_dir = Path(tempfile.mkdtemp(prefix="anime-vfi-", dir=temp_root))
-    else:
-        temp_owner = tempfile.TemporaryDirectory(prefix="anime-vfi-", dir=temp_root)
-        temp_dir = Path(temp_owner.name)
+    temp_dir, temp_owner = make_job_temp(temp_root, keep_temp)
     info = probe_video(input_path)
     multiplier = engine_multiplier(info.fps, target_fps)
     requested_scale = scale
@@ -774,14 +808,7 @@ def interpolate_gmfss_batch(
         raise PipelineError(
             f"Isi {profile_name}.command di config.json dengan perintah implementasi {backend_label(backend)} Anda."
         )
-    temp_owner = None
-    if temp_root:
-        temp_root.mkdir(parents=True, exist_ok=True)
-    if keep_temp:
-        batch_temp = Path(tempfile.mkdtemp(prefix="anime-vfi-batch-", dir=temp_root))
-    else:
-        temp_owner = tempfile.TemporaryDirectory(prefix="anime-vfi-batch-", dir=temp_root)
-        batch_temp = Path(temp_owner.name)
+    batch_temp, temp_owner = make_job_temp(temp_root, keep_temp)
     manifest_path = batch_temp / "gmfss-batch.json"
     batch_items: list[dict[str, Any]] = []
     prepared: list[tuple[Path, Path, Path, VideoInfo]] = []

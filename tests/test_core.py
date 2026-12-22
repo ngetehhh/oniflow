@@ -124,6 +124,21 @@ class CoreTests(unittest.TestCase):
         self.assertIn("VFI_BATCH_ITEM", engine)
         self.assertIn('"batch", str(manifest)', gui)
 
+    def test_temporary_folders_of_stopped_jobs_are_removed(self):
+        import os
+        import tempfile
+
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in (f"anime-vfi-job{gone.pid}-a", f"anime-vfi-job{os.getpid()}-b", "anime-vfi-kept-c", "other"):
+                (root / name).mkdir()
+                (root / name / "video.mp4").write_text("x")
+            MODULE.remove_abandoned_temp(root)
+            self.assertEqual(sorted(item.name for item in root.iterdir()),
+                             sorted([f"anime-vfi-job{os.getpid()}-b", "anime-vfi-kept-c", "other"]))
+
     def test_stopped_batch_keeps_finished_clips(self):
         """The engine stops during clip 3: clips 1 and 2 are already saved."""
         import tempfile

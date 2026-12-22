@@ -198,6 +198,35 @@ class ProductTests(unittest.TestCase):
         self.assertIn("weights_only=True", union)
         self.assertIn("weights_only=True", base)
 
+    def test_pause_stops_the_whole_process_tree(self):
+        import subprocess
+        import time
+
+        with tempfile.TemporaryDirectory() as folder:
+            counter = Path(folder) / "count.txt"
+            child = f"import time\nwhile True:\n    open({str(counter)!r}, 'a').write('x'); time.sleep(0.02)"
+            parent = subprocess.Popen(
+                [sys.executable, "-c", f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"]
+            )
+
+            def written() -> int:
+                before = counter.stat().st_size if counter.exists() else 0
+                time.sleep(0.4)
+                return (counter.stat().st_size if counter.exists() else 0) - before
+
+            try:
+                for _ in range(20):
+                    if written():
+                        break
+                anime_vfi_gui.suspend_process_tree(parent.pid, True)
+                time.sleep(0.1)
+                self.assertEqual(written(), 0)
+                anime_vfi_gui.suspend_process_tree(parent.pid, False)
+                self.assertGreater(written(), 0)
+            finally:
+                subprocess.run(["taskkill", "/PID", str(parent.pid), "/T", "/F"], capture_output=True)
+                parent.wait()
+
     def test_rife_vulkan_runs_without_pytorch(self):
         import ast
 

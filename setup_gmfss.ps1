@@ -28,7 +28,7 @@ if (-not (Test-Path $Venv)) {
 $VenvPython = Join-Path $Venv "Scripts\python.exe"
 & $VenvPython -m pip install --upgrade pip
 & $VenvPython -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-& $VenvPython -m pip install cupy-cuda12x matplotlib opencv-python rawpy scipy scikit-video scikit-image tqdm tensorboard lpips gdown tkinterdnd2 customtkinter psutil
+& $VenvPython -m pip install cupy-cuda12x matplotlib opencv-python rawpy scipy scikit-video scikit-image tqdm tensorboard lpips gdown tkinterdnd2 customtkinter
 & $VenvPython -m pip install "pillow>=12.2.0" "setuptools>=78.1.1,<82"
 & $VenvPython -m pip check
 
