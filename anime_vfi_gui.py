@@ -59,7 +59,7 @@ BASE_CONFIG_PATH = ROOT / "config.json"
 VIDEO_EXTENSIONS = {".avi", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".ts", ".webm"}
 PROGRESS_RE = re.compile(r"VFI_PROGRESS\s+(\d+)\s+(\d+)")
 PATCH_ASSET_RE = re.compile(r"^Oniflow-Patch-(?P<from>.+)-to-(?P<to>.+)\.zip$", re.IGNORECASE)
-OUTPUT_FORMATS = ["MP4", "MKV", "MOV", "MOV with Alpha"]
+OUTPUT_FORMATS = ["MP4", "MKV", "MOV"]
 # Multipliers of the source frame rate; "Custom" asks for an exact output FPS.
 FRAME_RATE_CHOICES = ["2x", "4x", "6x", "8x", "10x"]
 CUSTOM_FRAME_RATE = "Custom"
@@ -106,7 +106,7 @@ DEFAULT_SETTINGS = {
     "bg_amount": 40,
     "bg_dim": 35,
 }
-APP_VERSION = "0.9.27-beta"
+APP_VERSION = "0.9.28-beta"
 UPDATE_REQUEST_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "User-Agent": f"Oniflow/{APP_VERSION}",
@@ -396,8 +396,6 @@ def format_output_fps(fps: float) -> str:
 
 
 def output_extension(output_format: str) -> str:
-    if output_format in {"MOV", "MOV with Alpha"}:
-        return "mov"
     return output_format.lower()
 
 
@@ -1343,6 +1341,9 @@ def load_settings() -> dict[str, object]:
         # 0.32 was the default for the old plain frame-difference check;
         # the motion-compensated check uses a different scale.
         settings["scene_threshold"] = DEFAULT_SETTINGS["scene_threshold"]
+    if settings["default_output_format"] not in OUTPUT_FORMATS:
+        # "MOV with Alpha" was removed: its videos were never transparent.
+        settings["default_output_format"] = "MOV"
     if settings["default_multiplier"] not in FRAME_RATE_CHOICES:
         settings["default_multiplier"] = DEFAULT_SETTINGS["default_multiplier"]
     return settings
@@ -1386,14 +1387,7 @@ def build_runtime_config(
                 ]
     codecs = {"AV1": "av1_nvenc", "HEVC": "hevc_nvenc", "H.264": "h264_nvenc"}
     quality_values = {"High Quality (CQ 14)": 14, "Balanced (CQ 18)": 18, "Small File (CQ 23)": 23}
-    if output_format == "MOV with Alpha":
-        config["encoder"] = {
-            "codec": "prores_ks",
-            "profile": "4444",
-            "pixel_format": "yuva444p10le",
-            "bits_per_mb": 8000,
-        }
-    elif output_format == "MOV":
+    if output_format == "MOV":
         config["encoder"] = {
             "codec": "prores_ks",
             "profile": "3",
@@ -2620,7 +2614,7 @@ class AnimeVfiPro:
             "How output settings work",
             "Output Format selects the file container. Video Codec controls compatibility and compression. "
             "Encoding Quality controls output detail and file size. It does not change AI interpolation accuracy. "
-            "MOV exports ProRes 422 HQ for editing workflows. MOV with Alpha exports ProRes 4444 for compositing workflows.",
+            "MOV exports ProRes 422 HQ for editing workflows.",
         )
         guide(
             "Video Output",

@@ -131,6 +131,7 @@ $PrunedRuntimePackages = @(
     "setuptools",
     "setuptools-*",
     # Never used by Oniflow; they came with the build computer's Python. gallery_dl is GPL.
+    # Keep mpmath: the GTX 10-series PyTorch build needs it through sympy.
     "_cffi_backend*",
     "_pyinstaller_hooks_contrib",
     "_soundfile*",
@@ -163,7 +164,6 @@ $PrunedRuntimePackages = @(
     "julius*",
     "lameenc*",
     "markupsafe*",
-    "mpmath*",
     "omegaconf*",
     "openunmix*",
     "ordlookup",
