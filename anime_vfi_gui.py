@@ -427,15 +427,6 @@ DUPLICATE_FRAME_MODES = {"Off": "off", "Auto": "auto", "Strong": "strong"}
 UPSCALE_FACTORS = {"Off": "1", "2x": "2", "4x": "4"}
 UPSCALE_RE = re.compile(r"VFI_UPSCALE\s+(\d+)\s+(\d+)")
 PREVIEW_SECONDS = 2.0
-# One-click job settings; "model" lists model families, best first.
-PRESETS = {
-    "Smooth Edit": {"model": ("GMFSS", "RIFE"), "frame_rate": "60 fps", "quality": "Quality",
-                    "slow_motion": "Off", "duplicate_frames": "Auto"},
-    "Slow Motion": {"model": ("GMFSS", "RIFE"), "frame_rate": "4x", "quality": "Quality",
-                    "slow_motion": "4x", "duplicate_frames": "Auto"},
-    "Low VRAM": {"model": ("RIFE", "GMFSS"), "frame_rate": "2x", "quality": "Fast",
-                 "slow_motion": "Off", "duplicate_frames": "Off"},
-}
 QUALITY_SCALES = {"Fast": "0.5", "Normal": "0.75", "Quality": "1.0"}
 
 
@@ -1549,6 +1540,17 @@ def remove_ae_extension() -> None:
     shutil.rmtree(ae_extension_dir(), ignore_errors=True)
 
 
+def clear_previews() -> None:
+    """Previews are only for watching: delete them from Oniflow's own preview folder."""
+    if not PREVIEW_DIR.is_dir():
+        return
+    for old in PREVIEW_DIR.iterdir():
+        try:
+            old.unlink()
+        except OSError:
+            pass  # Still open in a video player; the next cleanup gets it.
+
+
 def ae_job_command(job: dict[str, object], settings: dict[str, object], runtime_config: Path) -> list[str]:
     config = json.loads(BASE_CONFIG_PATH.read_text(encoding="utf-8"))
     backends = available_backends(config)
@@ -1729,6 +1731,7 @@ class AnimeVfiPro:
         self.root.after(1000, self._start_gpu_update)
         self.root.after(6000, self._maybe_auto_check_for_updates)
         self.root.after(3000, self._refresh_ae_extension)
+        clear_previews()  # left behind when a player still had one open, or after a crash
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
     def _ensure_offline_license(self) -> None:
@@ -2209,16 +2212,9 @@ class AnimeVfiPro:
         self._light_progress(False)
 
     def _settings(self, parent: ctk.CTkFrame) -> None:
-        title_row = ctk.CTkFrame(parent, fg_color="transparent")
-        title_row.pack(fill="x", padx=(16, 12), pady=(10, 6))
-        ctk.CTkLabel(title_row, text="JOB CONFIGURATION", font=("Segoe UI", 14, "bold"), text_color="#f8fafc").pack(
-            side="left"
+        ctk.CTkLabel(parent, text="JOB CONFIGURATION", font=("Segoe UI", 14, "bold"), text_color="#f8fafc").pack(
+            anchor="w", padx=16, pady=(10, 6)
         )
-        for name in reversed(PRESETS):
-            ctk.CTkButton(
-                title_row, text=name, width=88, height=26, fg_color="#273449", hover_color="#334155",
-                command=lambda preset=name: self.apply_preset(preset),
-            ).pack(side="right", padx=(6, 0))
         profile_card = ctk.CTkFrame(parent, fg_color="#111a2e", corner_radius=9)
         profile_card.pack(fill="x", padx=12, pady=(0, 6))
         # Model is GMFSS or RIFE; picking RIFE shows which RIFE version to run.
@@ -3132,21 +3128,6 @@ class AnimeVfiPro:
             return custom_frame_rate_choice(self.custom_fps.get())
         return choice
 
-    def apply_preset(self, name: str) -> None:
-        if self.start_button.cget("state") == "disabled":
-            return
-        preset = PRESETS[name]
-        labels = list(self.backend_labels.values())
-        self.model_name.set(next(
-            (label for family in preset["model"] for label in labels if split_model_label(label)[0] == family),
-            labels[0],
-        ))
-        self.multiplier.set(preset["frame_rate"])
-        self.quality.set(preset["quality"])
-        self.slow_motion.set(preset["slow_motion"])
-        self.duplicate_frames.set(preset["duplicate_frames"])
-        self._log(f"Preset applied: {name}")
-
     def _model_changed(self, *_args: object) -> None:
         self._log(f"Model selected: {self.model_name.get()}")
 
@@ -3400,6 +3381,7 @@ class AnimeVfiPro:
         self.previewing = preview
         self.preview_result = None
         if not preview:
+            clear_previews()
             for item in self.items:
                 item.status = "Queued"
             self._render_process_status()
@@ -3429,11 +3411,7 @@ class AnimeVfiPro:
         """Interpolate a short piece of the first video with the current settings, then play it."""
         clip = folder / f"{source.stem}_preview.mkv"
         try:
-            for old in folder.iterdir():  # Oniflow's own folder: only earlier previews are in it.
-                try:
-                    old.unlink()
-                except OSError:
-                    pass  # Still open in a video player.
+            clear_previews()
             self.events.put(("log", f"Preview: {PREVIEW_SECONDS:g} seconds from the middle of {source.name}"))
             cut_preview_clip(source, clip)
         except Exception as exc:
@@ -4379,6 +4357,7 @@ try {
         backdrop = getattr(self, "backdrop", None)
         if backdrop:
             backdrop.stop_video()
+        clear_previews()
         self.root.destroy()
 
 

@@ -877,6 +877,19 @@ class DuplicateFrameTests(unittest.TestCase):
 class UpscaleTests(unittest.TestCase):
     INFO = anime_vfi.VideoInfo(1921, 1080, 24.0, 1.0, 24, "h264", "yuv420p", False, False)
 
+    def test_previews_are_deleted_except_while_a_player_has_them_open(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(anime_vfi_gui, "PREVIEW_DIR", Path(folder) / "preview"):
+            anime_vfi_gui.clear_previews()  # no folder yet
+            anime_vfi_gui.PREVIEW_DIR.mkdir()
+            watched, seen = (anime_vfi_gui.PREVIEW_DIR / name for name in ("watched.mp4", "seen.mp4"))
+            watched.write_bytes(b"video")
+            seen.write_bytes(b"video")
+            with watched.open("rb"):
+                anime_vfi_gui.clear_previews()
+                self.assertFalse(seen.exists())
+            anime_vfi_gui.clear_previews()
+            self.assertEqual(list(anime_vfi_gui.PREVIEW_DIR.iterdir()), [])
+
     def test_upscale_takes_back_the_brighter_colors_of_the_model(self):
         with patch.object(sys, "path", [str(ROOT / "patches" / "GMFSS_Fortuna"), *sys.path]):
             try:
@@ -933,14 +946,7 @@ class UpscaleTests(unittest.TestCase):
             anime_vfi.check_upscale(anime_vfi.replace(self.INFO, width=3840, height=2160), 4)
 
 
-class PresetTests(unittest.TestCase):
-    def test_presets_only_use_valid_choices(self):
-        for name, preset in anime_vfi_gui.PRESETS.items():
-            with self.subTest(name):
-                self.assertGreater(anime_vfi_gui.frame_rate_target(preset["frame_rate"], 24), 24)
-                self.assertIn(preset["quality"], anime_vfi_gui.QUALITY_SCALES)
-                self.assertIn(preset["duplicate_frames"], anime_vfi_gui.DUPLICATE_FRAME_MODES)
-
+class PanelJobTests(unittest.TestCase):
     def test_panel_job_passes_duplicate_choice(self):
         job = {"input": "a.mkv", "output": "b.mp4", "frame_rate": "2x", "duplicate_frames": "Strong"}
         command = anime_vfi_gui.ae_job_command(job, dict(anime_vfi_gui.DEFAULT_SETTINGS), Path("config.json"))

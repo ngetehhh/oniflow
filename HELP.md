@@ -9,17 +9,9 @@
 - 4K video: keep 4K Processing Mode set to Auto.
 - Low VRAM: use Fast quality and Memory Saver.
 
-## Presets
-
-- Smooth Edit: 60 fps, Quality, duplicates removed. For edits.
-- Slow Motion: 4x slower with 4x the frames, Quality, duplicates removed.
-- Low VRAM: RIFE, Fast, 2x. For cards with little memory.
-
-A preset only fills in Job Configuration. You can change anything afterwards.
-
 ## Preview
 
-Preview 2s interpolates 2 seconds from the middle of the first video with the current settings and plays the result.
+Preview 2s interpolates 2 seconds from the middle of the first video with the current settings and plays the result. It is only for watching: Oniflow deletes it when you start a render, make another preview or close Oniflow.
 Nothing is saved in your output folder.
 
 ## Remove Duplicates
