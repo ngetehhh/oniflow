@@ -4,6 +4,7 @@ import unittest
 import os
 import json
 import hashlib
+import importlib.util
 import inspect
 import zipfile
 from pathlib import Path
@@ -876,6 +877,19 @@ class DuplicateFrameTests(unittest.TestCase):
 
 class UpscaleTests(unittest.TestCase):
     INFO = anime_vfi.VideoInfo(1921, 1080, 24.0, 1.0, 24, "h264", "yuv420p", False, False)
+
+    def test_upscale_takes_back_the_brighter_colors_of_the_model(self):
+        spec = importlib.util.spec_from_file_location("upscale_vulkan", ROOT / "patches/GMFSS_Fortuna/upscale_vulkan.py")
+        module = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", [str(ROOT / "patches/GMFSS_Fortuna"), *sys.path]):
+            spec.loader.exec_module(module)
+        original = np.full((180, 320, 3), 60, np.uint8)
+        original[:, 160:] = 200
+        enlarged = np.repeat(np.repeat(original, 2, 0), 2, 1)
+        enlarged[::4, ::4] += 20  # detail of the model stays
+        result = module.match_colors(cv2.add(enlarged, np.full_like(enlarged, 4)), original).astype(int)
+        self.assertLess(abs(result.mean() - original.mean()), 0.3)
+        self.assertGreater((result[::4, ::4].mean() - result[1::4, 1::4].mean()), 18)
 
     def test_off_changes_nothing(self):
         video = Path("silent.mp4")

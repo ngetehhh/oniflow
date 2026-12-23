@@ -12,6 +12,7 @@ from itertools import islice
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from engine_video import EngineError, open_video_writer, read_video, run_image_program
 
@@ -56,6 +57,19 @@ def enlarge(source, target, count, args, on_image):
         return
 
 
+def match_colors(image, original):
+    """The enlarged image with the colours of the original. The model brightens the picture by up
+    to 4 of 255 levels; only the smooth difference between the two is taken back, no detail."""
+    height, width = original.shape[:2]
+    blocks = (max(1, width // 16), max(1, height // 16))
+    smaller = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+    difference = cv2.resize(cv2.subtract(original, smaller, dtype=cv2.CV_32F), blocks, interpolation=cv2.INTER_AREA)
+    # Rounded at the original's size: at 8K the full-size difference as floats takes 400 MB.
+    difference = np.rint(cv2.resize(difference, (width, height))).astype(np.int16)
+    difference = cv2.resize(difference, (image.shape[1], image.shape[0]))
+    return cv2.add(image, difference, dtype=cv2.CV_8U)
+
+
 def process_video(args):
     capture = cv2.VideoCapture(args.video)
     fps = capture.get(cv2.CAP_PROP_FPS)
@@ -70,6 +84,13 @@ def process_video(args):
     workspace = Path(tempfile.mkdtemp(prefix="upscale-", dir=Path(args.output).resolve().parent))
     source, target = workspace / "in", workspace / "out"
     done = 0
+
+    def finished(name):
+        image, original = cv2.imread(str(target / name)), cv2.imread(str(source / name))
+        if image is None or original is None:
+            raise EngineError("The upscaler wrote an unreadable image. Check the free space on the temp drive.")
+        return match_colors(image, original)
+
     try:
         with ThreadPoolExecutor(IMAGE_THREADS) as pool:
             while True:
@@ -96,11 +117,8 @@ def process_video(args):
 
                 enlarge(source, target, count, args, on_image)
                 for start in range(0, count, IMAGE_THREADS):
-                    names = [str(target / f"{index:08d}.png") for index in range(start, min(start + IMAGE_THREADS, count))]
-                    for image in pool.map(cv2.imread, names):
-                        if image is None:
-                            raise EngineError("The upscaler wrote an unreadable image. "
-                                              "Check the free space on the temp drive.")
+                    names = [f"{index:08d}.png" for index in range(start, min(start + IMAGE_THREADS, count))]
+                    for image in pool.map(finished, names):
                         writer.write(image)
                 done += count
                 print(f"VFI_UPSCALE {min(done, total)} {total}", flush=True)
