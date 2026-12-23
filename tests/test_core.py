@@ -113,7 +113,9 @@ class CoreTests(unittest.TestCase):
 
     def test_pipeline_forwards_throttle_to_gmfss(self):
         source = (ROOT / "anime_vfi.py").read_text(encoding="utf-8")
-        self.assertGreaterEqual(source.count('command.extend(["--throttle-ms", str(throttle_ms)])'), 2)
+        self.assertIn('options.extend(["--throttle-ms", str(throttle_ms)])', source)
+        # The first try and both out-of-memory retries get the same options.
+        self.assertEqual(source.count("command.extend(options)"), 3)
 
     def test_batch_mode_uses_one_engine_process(self):
         source = (ROOT / "anime_vfi.py").read_text(encoding="utf-8")

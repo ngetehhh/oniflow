@@ -12,6 +12,7 @@ const INSTALL_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B
 const LOCATION_FILE = "oniflow-location.json";
 const DOWNLOAD_URL = "https://github.com/ngetehhh/oniflow/releases";
 const MULTIPLIERS = ["2x", "4x", "6x", "8x", "10x"];
+const MAX_RAMP_MULTIPLIER = 10;
 const QUALITIES = ["Fast", "Normal", "Quality"];
 const PROGRESS_RE = /VFI_PROGRESS\s+(\d+)\s+(\d+)/;
 const DATA_FOLDER = path.join(process.env.LOCALAPPDATA || os.homedir(), "Oniflow");
@@ -23,6 +24,7 @@ const DEFAULT_PANEL_SETTINGS = {
   rifeVersion: "", // last RIFE version picked, used again when RIFE is chosen
   customFps: "60",
   quality: "",
+  duplicateFrames: "Off", // Off | Auto | Strong
   outputMode: "project",
   outputFolder: "",
   outputFormat: "mp4", // mp4 (H.264, small) | mov (ProRes 422 HQ, large)
@@ -837,6 +839,7 @@ function renderSettings() {
   renderBackgroundSettings();
   applyBackground();
   markSegmented("quality", s.quality);
+  markSegmented("duplicate-frames", s.duplicateFrames);
   markSegmented("output-mode", s.outputMode);
   markSegmented("output-format", s.outputFormat);
   $("hide-original").checked = s.hideOriginal;
@@ -912,6 +915,7 @@ function usableLayers() {
 
 function describeKind(layer) {
   if (layer.kind === "footage") return `${formatFps(layer.fps)} fps · ${formatTime(layer.outPoint - layer.inPoint)}`;
+  if (layer.kind === "ramp") return `${formatFps(layer.fps)} fps · speed ramp`;
   if (layer.kind === "render") return `${formatFps(layer.fps)} fps · ${layer.project ? `whole comp · ${formatTime(layer.outPoint)}` : "AE render"}`;
   return "Skipped";
 }
@@ -919,6 +923,8 @@ function describeKind(layer) {
 function describeLayer(layer) {
   if (layer.kind === "footage") return `${layer.name}
 Video, read straight from the file.`;
+  if (layer.kind === "ramp") return `${layer.name}
+Its speed is changed in After Effects. The video is interpolated and keeps your Time Remap keyframes.`;
   if (layer.project && layer.kind === "render") return `${layer.name}
 From the Project panel: After Effects renders the whole comp, then Oniflow interpolates it and imports the result into the Oniflow Renders folder.`;
   if (layer.project && layer.kind === "footage") return `${layer.name}
@@ -944,7 +950,7 @@ function renderSelection() {
     const item = document.createElement("li");
     const badge = document.createElement("span");
     badge.className = `badge ${layer.kind}`;
-    badge.textContent = layer.kind === "footage" ? "VID" : layer.kind === "render" ? "AE" : "—";
+    badge.textContent = layer.kind === "footage" || layer.kind === "ramp" ? "VID" : layer.kind === "render" ? "AE" : "—";
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = layer.name;
@@ -1089,6 +1095,7 @@ function frameRateChoice(layer) {
   else if (mode === "custom") fps = Number(String($("custom-fps").value).replace(",", "."));
   else return { choice: mode, label: mode };
   if (!(fps > 1 && fps <= 1000)) throw new Error("Enter a frame rate between 1 and 1000 fps.");
+  if (mode === "comp" && layer.kind === "ramp") return { choice: "2x", label: "2x" }; // set in prepareInput
   if (fps <= layer.fps + 0.01) {
     throw new Error(`${layer.name}: ${formatFps(fps)} fps is not higher than the layer's ${formatFps(layer.fps)} fps. Pick a multiplier or a higher frame rate.`);
   }
@@ -1142,27 +1149,43 @@ function uniquePath(folder, stem, extension) {
   return candidate;
 }
 
+// Cut a video file from start to end (source seconds) without quality loss.
+async function cutClip(item, start, end, workFolder) {
+  const layer = item.layer;
+  setItem(item, "preparing", `Reading ${layer.name}…`);
+  const clip = path.join(workFolder, "source.mkv");
+  // Start on the source frame After Effects shows at the in point (it rounds down), and
+  // shift the result by the remainder so every in-between lands at its true time.
+  const firstFrame = Math.floor(start * layer.fps + 1e-6);
+  const clipStart = firstFrame / layer.fps;
+  // One extra source frame past the out point so the last in-betweens can be made.
+  const duration = end - clipStart + 1 / layer.fps;
+  await run(state.engine.ffmpeg, [
+    "-v", "error", "-y",
+    // Half a frame early, so the seek can't skip the first frame on rounding.
+    "-ss", Math.max(0, (firstFrame - 0.5) / layer.fps).toFixed(6), "-i", layer.file,
+    "-t", (duration + 0.5 / layer.fps).toFixed(6),
+    "-map", "0:v:0", "-an", "-sn", "-dn",
+    "-c:v", "ffv1", "-level", "3",
+    clip,
+  ]);
+  return { file: clip, clipStart, offset: Math.max(0, start - clipStart) };
+}
+
 async function prepareInput(item, workFolder) {
   const layer = item.layer;
   if (layer.kind === "footage") {
-    setItem(item, "preparing", `Reading ${layer.name}…`);
-    const clip = path.join(workFolder, "source.mkv");
-    // Start on the source frame After Effects shows at the in point (it rounds down), and
-    // shift the result by the remainder so every in-between lands at its true time.
-    const firstFrame = Math.floor(layer.sourceStart * layer.fps + 1e-6);
-    const offset = Math.max(0, layer.sourceStart - firstFrame / layer.fps);
-    // One extra source frame past the out point so the last in-betweens can be made.
-    const duration = layer.outPoint - layer.inPoint + offset + 1 / layer.fps;
-    await run(state.engine.ffmpeg, [
-      "-v", "error", "-y",
-      // Half a frame early, so the seek can't skip the first frame on rounding.
-      "-ss", Math.max(0, (firstFrame - 0.5) / layer.fps).toFixed(6), "-i", layer.file,
-      "-t", (duration + 0.5 / layer.fps).toFixed(6),
-      "-map", "0:v:0", "-an", "-sn", "-dn",
-      "-c:v", "ffv1", "-level", "3",
-      clip,
-    ]);
-    return { file: clip, offset };
+    return cutClip(item, layer.sourceStart, layer.sourceStart + layer.outPoint - layer.inPoint, workFolder);
+  }
+  if (layer.kind === "ramp") {
+    const range = await evalHost(`oni_rampRange(${layer.id})`);
+    if (state.settings.frameRate === "comp") {
+      // Enough frames for the slowest part of the ramp to have a new one on every comp frame.
+      const needed = Math.ceil(state.selection.comp.fps / (range.speed * layer.fps) - 0.01);
+      const multiplier = `${Math.min(MAX_RAMP_MULTIPLIER, Math.max(2, needed))}x`;
+      item.target = { choice: multiplier, label: multiplier };
+    }
+    return cutClip(item, range.start, range.end, workFolder);
   }
   setItem(item, "rendering", `After Effects is rendering ${layer.name}…`);
   // Let the panel repaint before After Effects blocks while it renders.
@@ -1173,10 +1196,11 @@ async function prepareInput(item, workFolder) {
 }
 
 async function interpolateLayer(item, folder) {
-  const { layer, target } = item;
+  const layer = item.layer;
   const workFolder = fs.mkdtempSync(path.join(os.tmpdir(), "oniflow-ae-"));
   try {
-    const { file: input, offset } = await prepareInput(item, workFolder);
+    const { file: input, offset, clipStart } = await prepareInput(item, workFolder);
+    const target = item.target; // a speed ramp picks its frame rate while it is read
     if (state.cancelled) throw new Error("Cancelled.");
     const safeName = layer.name.replace(/\.[a-z0-9]{2,4}$/i, "").replace(/[\\/:*?"<>|]+/g, "_").trim() || "layer";
     const format = state.settings.outputFormat === "mov" ? "mov" : "mp4";
@@ -1188,6 +1212,7 @@ async function interpolateLayer(item, folder) {
       format,
       frame_rate: target.choice,
       quality: state.settings.quality,
+      duplicate_frames: state.settings.duplicateFrames,
       backend: state.settings.backend,
     }));
     setItem(item, "loading", `Starting the Oniflow engine for ${layer.name}…`);
@@ -1210,7 +1235,9 @@ async function interpolateLayer(item, folder) {
     } else {
       setItem(item, "placing", "Adding the result to the composition…");
       const hide = state.settings.hideOriginal ? "true" : "false";
-      await evalHost(`oni_placeResult(${layer.id}, ${hostString(output)}, ${hostString(layer.kind)}, ${hostString(target.label)}, ${offset}, ${hide})`);
+      if (layer.kind === "ramp") {
+        await evalHost(`oni_placeRamp(${layer.id}, ${hostString(output)}, ${hostString(target.label)}, ${clipStart}, ${hide})`);
+      } else await evalHost(`oni_placeResult(${layer.id}, ${hostString(output)}, ${hostString(layer.kind)}, ${hostString(target.label)}, ${offset}, ${hide})`);
     }
     setItem(item, "done");
   } finally {
@@ -1340,6 +1367,7 @@ function start() {
   $("open-app").classList.toggle("hidden", !(state.engine && state.engine.launcher));
   loadPanelSettings();
   buildSegmented("quality", "quality");
+  buildSegmented("duplicate-frames", "duplicateFrames");
   buildSegmented("output-mode", "outputMode");
   buildSegmented("output-format", "outputFormat");
   $("settings-back").addEventListener("click", () => showTab("interpolate"));

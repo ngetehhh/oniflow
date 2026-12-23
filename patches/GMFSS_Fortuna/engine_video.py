@@ -132,6 +132,51 @@ def is_scene_cut(motion_difference, color_difference, threshold):
     )
 
 
+# Anime is often drawn on twos or threes: every drawing stays for 2-3 frames. Removing the
+# repeats lets the motion run evenly from one drawing to the next.
+# mode: (largest difference between repeats, most frames from one drawing to the next).
+# A drawing held longer than that is a pause the animator wanted, and stays one.
+DUPLICATE_MODES = {"off": None, "auto": (0.012, 4), "strong": (0.024, 6)}
+
+
+def duplicate_signature(frame):
+    """Small copy of the frame to compare; averaging hides compression noise."""
+    return cv2.resize(frame, (320, 180), interpolation=cv2.INTER_AREA).astype(np.int16)
+
+
+def duplicate_difference(first, second):
+    """Largest mean difference of any 10x10 tile (1/576 of the picture), 0-1. The mean over
+    the whole picture would miss a small movement such as a mouth or an eye."""
+    tiles = np.abs(first - second).reshape(18, 10, 32, 10, 3).mean(axis=(1, 3, 4))
+    return float(tiles.max()) / 255.0
+
+
+def drawings(frames, mode="off"):
+    """Yield (position, frame) for each frame to interpolate between, without the repeats.
+
+    The first and last frame always stay, so the video keeps its length and timing.
+    """
+    settings = DUPLICATE_MODES[mode]
+    if settings is None:
+        yield from enumerate(frames)
+        return
+    threshold, longest_step = settings
+    drawing = None  # signature of the drawing on screen
+    start = 0       # position of the last frame handed out
+    repeat = None   # latest repeat of it
+    for position, frame in enumerate(frames):
+        signature = duplicate_signature(frame)
+        if drawing is not None and duplicate_difference(drawing, signature) <= threshold:
+            repeat = (position, frame)
+            continue
+        if repeat is not None and position - start > longest_step:
+            yield repeat
+        yield position, frame
+        drawing, start, repeat = signature, position, None
+    if repeat is not None:
+        yield repeat
+
+
 def output_frame_step(source_fps, output_fps, multi):
     """Distance between output frames, measured in source frames.
 

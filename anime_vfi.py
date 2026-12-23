@@ -672,6 +672,7 @@ def interpolate_gmfss(
     uhd_mode: str,
     throttle_ms: int,
     motion_profile: str,
+    remove_duplicates: str = "off",
 ) -> None:
     profile_name = f"{backend}_{'anime' if mode == 'anime' else 'live_action'}"
     engine = config.get(profile_name) or config.get(backend, {})
@@ -714,12 +715,14 @@ def interpolate_gmfss(
     print("VFI_STAGE interpolate", flush=True)
     command = resolve_engine_python(render_template(template, values))
     validate_engine_command(command, cwd)
+    options = ["--remove-duplicates", remove_duplicates]
     if scene_threshold is not None:
-        command.extend(["--scene-threshold", str(scene_threshold)])
+        options.extend(["--scene-threshold", str(scene_threshold)])
     if static_threshold is not None:
-        command.extend(["--static-threshold", str(static_threshold)])
+        options.extend(["--static-threshold", str(static_threshold)])
     if throttle_ms > 0:
-        command.extend(["--throttle-ms", str(throttle_ms)])
+        options.extend(["--throttle-ms", str(throttle_ms)])
+    command.extend(options)
     try:
         run_command(command, cwd=cwd)
     except subprocess.CalledProcessError as exc:
@@ -732,12 +735,7 @@ def interpolate_gmfss(
             retry_values = dict(values)
             retry_values["scale"] = "0.5"
             retry_command = resolve_engine_python(render_template(template, retry_values))
-            if scene_threshold is not None:
-                retry_command.extend(["--scene-threshold", str(scene_threshold)])
-            if static_threshold is not None:
-                retry_command.extend(["--static-threshold", str(static_threshold)])
-            if throttle_ms > 0:
-                retry_command.extend(["--throttle-ms", str(throttle_ms)])
+            retry_command.extend(options)
             run_command(retry_command, cwd=cwd)
         elif "out of memory" in error_output and scale > 0.25:
             print("VFI_NOTICE GPU memory limit reached; retrying at motion scale 0.25", flush=True)
@@ -745,12 +743,7 @@ def interpolate_gmfss(
             retry_values = dict(values)
             retry_values["scale"] = "0.25"
             retry_command = resolve_engine_python(render_template(template, retry_values))
-            if scene_threshold is not None:
-                retry_command.extend(["--scene-threshold", str(scene_threshold)])
-            if static_threshold is not None:
-                retry_command.extend(["--static-threshold", str(static_threshold)])
-            if throttle_ms > 0:
-                retry_command.extend(["--throttle-ms", str(throttle_ms)])
+            retry_command.extend(options)
             run_command(retry_command, cwd=cwd)
         elif "out of memory" in error_output:
             raise PipelineError("GPU VRAM tidak cukup untuk video ini. Coba Flow 2x atau 4x untuk clip 4K.") from exc
@@ -798,6 +791,7 @@ def interpolate_gmfss_batch(
     uhd_mode: str,
     throttle_ms: int,
     motion_profile: str,
+    remove_duplicates: str = "off",
 ) -> None:
     if not jobs:
         return
@@ -844,6 +838,7 @@ def interpolate_gmfss_batch(
                     "scene_threshold": scene_threshold if scene_threshold is not None else 0.12,
                     "static_threshold": static_threshold if static_threshold is not None else 0.002,
                     "throttle_ms": throttle_ms,
+                    "remove_duplicates": remove_duplicates,
                 }
             )
             prepared.append((input_path, output_path, silent_video, info))
@@ -949,6 +944,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--scale", type=float, choices=[0.5, 0.75, 1.0], default=1.0)
     run_parser.add_argument("--scene-threshold", type=float)
     run_parser.add_argument("--static-threshold", type=float)
+    run_parser.add_argument("--remove-duplicates", choices=["off", "auto", "strong"], default="off",
+                            help="Ganti frame yang berulang dengan gerakan antar gambar.")
     run_parser.add_argument("--temp-dir", type=Path)
     run_parser.add_argument("--throttle-ms", type=int, choices=range(0, 101), default=0)
     run_parser.add_argument("--config", type=Path, default=Path("config.json"))
@@ -984,6 +981,8 @@ def build_parser() -> argparse.ArgumentParser:
     batch_parser.add_argument("--scale", type=float, choices=[0.5, 0.75, 1.0], default=1.0)
     batch_parser.add_argument("--scene-threshold", type=float)
     batch_parser.add_argument("--static-threshold", type=float)
+    batch_parser.add_argument("--remove-duplicates", choices=["off", "auto", "strong"], default="off",
+                              help="Ganti frame yang berulang dengan gerakan antar gambar.")
     batch_parser.add_argument("--temp-dir", type=Path)
     batch_parser.add_argument("--throttle-ms", type=int, choices=range(0, 101), default=0)
     batch_parser.add_argument("--config", type=Path, default=Path("config.json"))
@@ -1052,6 +1051,7 @@ def main() -> int:
                     args.uhd_mode,
                     args.throttle_ms,
                     args.motion_profile,
+                    args.remove_duplicates,
                 )
         elif args.command == "batch":
             root = Path(__file__).resolve().parent
@@ -1098,6 +1098,7 @@ def main() -> int:
                     args.uhd_mode,
                     args.throttle_ms,
                     args.motion_profile,
+                    args.remove_duplicates,
                 )
         return 0
     except (PipelineError, subprocess.CalledProcessError) as exc:

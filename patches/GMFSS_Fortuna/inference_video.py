@@ -9,7 +9,7 @@ import torch
 import argparse
 import numpy as np
 
-from engine_video import FFMPEG_EXE, color_change, is_scene_cut, open_video_writer, output_frame_step, skvideo
+from engine_video import FFMPEG_EXE, color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, skvideo
 from tqdm import tqdm
 from torch.nn import functional as F
 import warnings
@@ -101,6 +101,8 @@ parser.add_argument('--scene-threshold', dest='scene_threshold', type=float, def
                          'compensation reaches this value (values of 1 or more turn detection off)')
 parser.add_argument('--static-threshold', dest='static_threshold', type=float, default=0.002,
                     help='repeat held frames when mean normalized difference is below this value')
+parser.add_argument('--remove-duplicates', dest='remove_duplicates', choices=['off', 'auto', 'strong'], default='off',
+                    help='interpolate from drawing to drawing, without the repeated frames in between')
 parser.add_argument('--object-protection', dest='object_protection', action=argparse.BooleanOptionalAction,
                     default=False, help='experimental: preserve fast moving objects in high-motion regions')
 parser.add_argument('--object-threshold', dest='object_threshold', type=float, default=0.08,
@@ -229,14 +231,20 @@ def clear_write_buffer(user_args, write_buffer, errors):
         except Exception as exc:
             errors.append(exc)
 
-def build_read_buffer(user_args, read_buffer, videogen):
-    try:
+def build_read_buffer(user_args, read_buffer, videogen, first_frame):
+    def frames():
+        yield first_frame
         for frame in videogen:
             if not user_args.img is None:
                 frame = cv2.imread(os.path.join(user_args.img, frame))[:, :, ::-1].copy()
             if user_args.montage:
                 frame = frame[:, left: left + w]
-            read_buffer.put(frame)
+            yield frame
+
+    try:
+        for position, frame in drawings(frames(), user_args.remove_duplicates):
+            if position > 0:  # the caller already has the first frame
+                read_buffer.put((position, frame))
     except:
         pass
     read_buffer.put(None)
@@ -375,7 +383,7 @@ def process_video(user_args):
         lastframe = lastframe[:, left: left + w]
     write_buffer = Queue(maxsize=500)
     read_buffer = Queue(maxsize=500)
-    _thread.start_new_thread(build_read_buffer, (args, read_buffer, videogen))
+    _thread.start_new_thread(build_read_buffer, (args, read_buffer, videogen, lastframe))
     # A joinable writer thread: the video must not be released while the
     # writer is still encoding the last frame (lost frames / cv2.error).
     writer_errors = []
@@ -386,26 +394,24 @@ def process_video(user_args):
     I1 = pixels1.half() if args.fp16 else pixels1.float()
     I1 = I1 / 255.
     I1 = F.interpolate(I1, (ph, pw), mode='bilinear', align_corners=False)
-    temp = None
+    removed_duplicates = 0
 
     while True:
-        if temp is not None:
-            frame = temp
-            temp = None
-        else:
-            frame = read_buffer.get()
-        if frame is None:
+        item = read_buffer.get()
+        if item is None:
             break
+        frame_position, frame = item
+        gap = frame_position - processed_frames  # more than 1 when repeats were removed
         I0, pixels0 = I1, pixels1
         pixels1 = upload_frame(frame)
         I1 = pixels1.half() if args.fp16 else pixels1.float()
         I1 = I1 / 255.
         I1 = F.interpolate(I1, (ph, pw), mode='bilinear', align_corners=False)
 
-        # Output frames that fall between source frame `processed_frames` and the next one.
+        # Output frames that fall between source frame `processed_frames` and this one.
         timesteps = []
-        while next_position < processed_frames + 1:
-            timesteps.append(next_position - processed_frames)
+        while next_position < frame_position:
+            timesteps.append((next_position - processed_frames) / gap)
             next_position += step
         writes_source_frame = bool(timesteps) and timesteps[0] == 0
         mid_timesteps = [float(t) for t in timesteps if t != 0]
@@ -431,6 +437,7 @@ def process_video(user_args):
                     output = [I0] * len(mid_timesteps)
                     scene_cuts += 1
                 else:
+                    removed_duplicates += gap - 1
                     protection_mask = build_object_protection_mask(lastframe, frame, args)
                     output = make_inference(I0, I1, reuse_things, mid_timesteps)
 
@@ -449,11 +456,11 @@ def process_video(user_args):
                 mid = download_frame(mid)
                 mid = protect_interpolated_object(mid, lastframe, frame, protection_mask, timestep)
                 write_buffer.put(mid)
-        pbar.update(1)
-        processed_frames += 1
+        pbar.update(gap)
+        processed_frames = frame_position
         print('VFI_PROGRESS {} {}'.format(processed_frames, max(int(tot_frame) - 1, 1)), flush=True)
         if args.throttle_ms > 0:
-            time.sleep(args.throttle_ms / 1000.0)
+            time.sleep(args.throttle_ms * gap / 1000.0)
         lastframe = frame
 
     # End on the last real frame when an output frame lands exactly on it.
@@ -468,6 +475,8 @@ def process_video(user_args):
     writer_thread.join()
     if scene_cuts:
         print('VFI_NOTICE scene cuts kept sharp: {}'.format(scene_cuts), flush=True)
+    if removed_duplicates:
+        print('VFI_NOTICE repeated frames replaced with motion: {}'.format(removed_duplicates), flush=True)
     pbar.close()
     if not vid_out is None:
         vid_out.release()

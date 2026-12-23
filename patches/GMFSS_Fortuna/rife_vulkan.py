@@ -21,7 +21,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from engine_video import color_change, is_scene_cut, open_video_writer, output_frame_step, skvideo
+from engine_video import color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, skvideo
 
 FOLDER = Path(__file__).resolve().parent / "rife-vulkan"
 PROGRAM = FOLDER / "rife-ncnn-vulkan.exe"
@@ -43,6 +43,7 @@ parser.add_argument("--multi", type=int, default=2)
 parser.add_argument("--scale", type=float, default=1.0, help="0.5 or less estimates motion at half resolution")
 parser.add_argument("--scene-threshold", dest="scene_threshold", type=float, default=0.12)
 parser.add_argument("--static-threshold", dest="static_threshold", type=float, default=0.002)
+parser.add_argument("--remove-duplicates", dest="remove_duplicates", choices=["off", "auto", "strong"], default="off")
 parser.add_argument("--throttle-ms", dest="throttle_ms", type=int, default=0)
 parser.add_argument("--gpu", default="auto", help="Vulkan device number; auto prefers a graphics card")
 
@@ -156,28 +157,32 @@ def process_video(args):
     grid = time_grid(step)
     print(f"{args.video}: {total_pairs + 1} frames, {source_fps} to {fps} fps, RIFE 4.6 Vulkan", flush=True)
 
-    reader = iter(skvideo.io.vreader(args.video))
-    previous = next(reader)
+    reader = drawings(skvideo.io.vreader(args.video), args.remove_duplicates)
+    _, previous = next(reader)
     height, width = previous.shape[:2]
     writer = open_video_writer(args.output, fps, width, height, cv2.VideoWriter_fourcc(*"mp4v"))
     pairs_per_chunk = max(1, min(CHUNK_OUTPUTS // grid, CHUNK_BYTES // previous.nbytes))
     position = Fraction(0)  # time of the next output frame, in source frames
-    done_pairs = scene_cuts = 0
+    done_pairs = scene_cuts = removed_duplicates = 0
     finished = False
     workspace = Path(tempfile.mkdtemp(prefix="rife-vulkan-", dir=Path(args.output).resolve().parent))
     try:
         while not finished:
-            plan = []    # what to write: a source frame, or (slot, k) for an interpolated image
-            frames = []  # source frames the program gets
+            plan = []  # what to write: a source frame, or (gap, slot, k) for an interpolated image
+            # Source frames the program gets, by the distance to the next one: the program spaces
+            # its images evenly, so each distance (more than 1 where repeats were removed) is a run.
+            runs = {}
             chunk_pairs = 0
             while chunk_pairs < pairs_per_chunk:
-                frame = next(reader, None)
-                if frame is None:
+                item = next(reader, None)
+                if item is None:
                     finished = True
                     break
+                frame_position, frame = item
                 index = done_pairs + chunk_pairs
+                gap = frame_position - index
                 times = []
-                while position < index + 1:
+                while position < frame_position:
                     times.append(position - index)
                     position += step
                 between = [when for when in times if when]
@@ -192,6 +197,8 @@ def process_video(args):
                     if held:
                         plan.extend([previous] * len(between))
                     else:
+                        removed_duplicates += gap - 1
+                        frames = runs.setdefault(gap, [])
                         # Frames held in the source are sent once.
                         if not frames or (frames[-1] is not previous
                                           and frame_difference(frames[-1], previous) > args.static_threshold):
@@ -200,26 +207,28 @@ def process_video(args):
                         frames.append(frame)
                         for when in between:
                             nearest = round(when * grid)
-                            plan.append((slot, nearest) if 0 < nearest < grid else (previous if nearest == 0 else frame))
+                            plan.append((gap, slot, nearest) if 0 < nearest < grid * gap else (previous if nearest == 0 else frame))
                 previous = frame
-                chunk_pairs += 1
+                chunk_pairs += gap
 
             images = 0
+            expected = sum(len(frames) * grid * gap for gap, frames in runs.items())
 
             def on_image():
                 nonlocal images
                 images += 1
-                pairs = done_pairs + min(chunk_pairs * images // (len(frames) * grid), chunk_pairs - 1)
+                pairs = done_pairs + min(chunk_pairs * images // expected, chunk_pairs - 1)
                 if images % grid == 0:
                     print(f"VFI_PROGRESS {pairs} {total_pairs}", flush=True)
 
-            folder = interpolate(frames, grid, args, workspace, on_image) if frames else None
+            folders = {gap: interpolate(frames, grid * gap, args, workspace / str(gap), on_image)
+                       for gap, frames in runs.items()}
 
             def load(item):
                 if not isinstance(item, tuple):
                     return item[:, :, ::-1]
-                slot, k = item
-                image = cv2.imread(str(folder / f"{slot * grid + k + 1:08d}.png"), cv2.IMREAD_COLOR)
+                gap, slot, k = item
+                image = cv2.imread(str(folders[gap] / f"{slot * grid * gap + k + 1:08d}.png"), cv2.IMREAD_COLOR)
                 if image is None:
                     raise EngineError("RIFE Vulkan wrote an unreadable image. Check the free space on the temp drive.")
                 return image
@@ -239,6 +248,8 @@ def process_video(args):
         shutil.rmtree(workspace, ignore_errors=True)
     if scene_cuts:
         print(f"VFI_NOTICE scene cuts kept sharp: {scene_cuts}", flush=True)
+    if removed_duplicates:
+        print(f"VFI_NOTICE repeated frames replaced with motion: {removed_duplicates}", flush=True)
 
 
 def main():

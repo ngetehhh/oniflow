@@ -805,5 +805,74 @@ class ProductTests(unittest.TestCase):
         self.assertIn('"--ae-job"', inspect.getsource(anime_vfi_gui.main))
 
 
+class DuplicateFrameTests(unittest.TestCase):
+    """Repeated drawings are left out, without changing the length or timing of the video."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "patches" / "GMFSS_Fortuna"))
+        try:
+            import engine_video
+        except ImportError as exc:
+            raise unittest.SkipTest(f"engine packages are not installed here: {exc}")
+        finally:
+            sys.path.pop(0)
+        cls.engine = engine_video
+
+    def positions(self, drawings, mode):
+        import numpy as np
+
+        noise = np.random.default_rng(1)
+        frames = []
+        for drawing in drawings:
+            frame = np.full((180, 320, 3), 100, np.int16)
+            frame[60:100, 10 + drawing * 12:50 + drawing * 12] = 220
+            frames.append(np.clip(frame + noise.integers(-3, 4, frame.shape), 0, 255).astype(np.uint8))
+        result = list(self.engine.drawings(iter(frames), mode))
+        for position, frame in result:
+            self.assertIs(frame, frames[position])
+        return [position for position, _ in result]
+
+    def test_off_keeps_every_frame(self):
+        self.assertEqual(self.positions([0, 0, 1, 1], "off"), [0, 1, 2, 3])
+
+    def test_animation_on_twos_and_threes(self):
+        self.assertEqual(self.positions([0, 0, 1, 1, 1, 2, 2, 3], "auto"), [0, 2, 5, 7])
+
+    def test_full_animation_is_untouched(self):
+        self.assertEqual(self.positions([0, 1, 2, 3], "strong"), [0, 1, 2, 3])
+
+    def test_long_pause_stays_still(self):
+        self.assertEqual(self.positions([0] * 10 + [1, 1, 2], "auto"), [0, 9, 10, 12])
+
+    def test_repeats_at_the_end_keep_the_length(self):
+        self.assertEqual(self.positions([0, 1, 1, 1], "auto"), [0, 1, 3])
+
+    def test_small_movement_is_not_a_repeat(self):
+        import numpy as np
+
+        first = np.full((1080, 1920, 3), 120, np.uint8)
+        second = first.copy()
+        second[500:530, 900:960] = 40  # a mouth that opens
+        self.assertEqual(len(list(self.engine.drawings(iter([first, second, second]), "auto"))), 3)
+
+
+class PresetTests(unittest.TestCase):
+    def test_presets_only_use_valid_choices(self):
+        for name, preset in anime_vfi_gui.PRESETS.items():
+            with self.subTest(name):
+                self.assertGreater(anime_vfi_gui.frame_rate_target(preset["frame_rate"], 24), 24)
+                self.assertIn(preset["quality"], anime_vfi_gui.QUALITY_SCALES)
+                self.assertIn(preset["duplicate_frames"], anime_vfi_gui.DUPLICATE_FRAME_MODES)
+
+    def test_panel_job_passes_duplicate_choice(self):
+        job = {"input": "a.mkv", "output": "b.mp4", "frame_rate": "2x", "duplicate_frames": "Strong"}
+        command = anime_vfi_gui.ae_job_command(job, dict(anime_vfi_gui.DEFAULT_SETTINGS), Path("config.json"))
+        self.assertEqual(command[command.index("--remove-duplicates") + 1], "strong")
+        del job["duplicate_frames"]  # a panel from an older version
+        command = anime_vfi_gui.ae_job_command(job, dict(anime_vfi_gui.DEFAULT_SETTINGS), Path("config.json"))
+        self.assertEqual(command[command.index("--remove-duplicates") + 1], "off")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,7 @@ from runtime_security import verify_integrity, verify_runtime_access
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 APP_DATA_ROOT = Path(os.environ.get("LOCALAPPDATA", ROOT)) / "Oniflow"
+PREVIEW_DIR = APP_DATA_ROOT / "preview"
 SETTINGS_PATH = APP_DATA_ROOT / "user_settings.json"
 ACCESS_PATH = APP_DATA_ROOT / "access.json"
 ACTIVATION_CONFIG_PATH = ROOT / "activation_config.json"
@@ -88,6 +89,7 @@ DEFAULT_SETTINGS = {
     "default_interpolation_quality": "Normal",
     "default_output_format": "MP4",
     "default_slow_motion": "Off",
+    "default_duplicate_frames": "Off",
     "ae_extension_enabled": False,
     "theme_color": "#080c17",
     "bg_mode": "color",  # color | image | video
@@ -419,6 +421,17 @@ def frame_rate_arguments(choice: str) -> list[str]:
 
 UHD_MODES = {"Auto (Recommended)": "auto", "Full Resolution": "full", "Memory Saver": "memory"}
 GPU_THROTTLE_MS = {"100%": 0, "80%": 5, "60%": 15, "40%": 30}
+DUPLICATE_FRAME_MODES = {"Off": "off", "Auto": "auto", "Strong": "strong"}
+PREVIEW_SECONDS = 2.0
+# One-click job settings; "model" lists model families, best first.
+PRESETS = {
+    "Smooth Edit": {"model": ("GMFSS", "RIFE"), "frame_rate": "60 fps", "quality": "Quality",
+                    "slow_motion": "Off", "duplicate_frames": "Auto"},
+    "Slow Motion": {"model": ("GMFSS", "RIFE"), "frame_rate": "4x", "quality": "Quality",
+                    "slow_motion": "4x", "duplicate_frames": "Auto"},
+    "Low VRAM": {"model": ("RIFE", "GMFSS"), "frame_rate": "2x", "quality": "Fast",
+                 "slow_motion": "Off", "duplicate_frames": "Off"},
+}
 QUALITY_SCALES = {"Fast": "0.5", "Normal": "0.75", "Quality": "1.0"}
 
 
@@ -1416,6 +1429,22 @@ def pipeline_python() -> Path:
     return bundled_python if bundled_python.is_file() else Path(sys.executable)
 
 
+def cut_preview_clip(source: Path, target: Path) -> None:
+    """Copy PREVIEW_SECONDS from the middle of a video without quality loss."""
+    info = probe_video(source)
+    start = max(0.0, (info.duration - PREVIEW_SECONDS) / 2)
+    ffmpeg = ROOT / "tools" / "ffmpeg.exe"
+    command = [
+        str(ffmpeg) if ffmpeg.is_file() else "ffmpeg", "-v", "error", "-y",
+        "-ss", f"{start:.3f}", "-i", str(source), "-t", str(PREVIEW_SECONDS),
+        "-map", "0:v:0", "-an", "-sn", "-dn", "-c:v", "ffv1", "-level", "3", str(target),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip()[-400:] or "FFmpeg could not read the video.")
+
+
 def pipeline_script() -> Path:
     return ROOT / ("anime_vfi.pyc" if (ROOT / "anime_vfi.pyc").is_file() else "anime_vfi.py")
 
@@ -1517,6 +1546,7 @@ def ae_job_command(job: dict[str, object], settings: dict[str, object], runtime_
         "--mode", "anime",
         *frame_rate_arguments(str(job["frame_rate"])),
         "--scale", QUALITY_SCALES[str(job.get("quality") or settings["default_interpolation_quality"])],
+        "--remove-duplicates", DUPLICATE_FRAME_MODES.get(str(job.get("duplicate_frames")), "off"),
         "--config", str(runtime_config),
         *engine_setting_arguments(settings),
     ]
@@ -1640,6 +1670,7 @@ class AnimeVfiPro:
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.process: subprocess.Popen[str] | None = None
         self.cancelled = False
+        self.preview_result: Path | None = None
         self.started_at = 0.0
         self.paused = False
         self.device_caps: dict[str, object] = {}
@@ -1659,6 +1690,7 @@ class AnimeVfiPro:
         self.output_dir = ctk.StringVar(value="")
         self.quality = ctk.StringVar(value=str(self.settings["default_interpolation_quality"]))
         self.slow_motion = ctk.StringVar(value=str(self.settings["default_slow_motion"]))
+        self.duplicate_frames = ctk.StringVar(value=str(self.settings["default_duplicate_frames"]))
         self.output_format = ctk.StringVar(value=str(self.settings["default_output_format"]))
         self.status = ctk.StringVar(value="Ready for video")
         self.gpu = ctk.StringVar(value="Detecting GPU...")
@@ -1826,6 +1858,7 @@ class AnimeVfiPro:
     def _set_job_running(self, running: bool) -> None:
         """Pause and Stop show their colours only while a job runs; idle they stay muted."""
         self.start_button.configure(state="disabled" if running else "normal")
+        self.preview_button.configure(state="disabled" if running else "normal")
         self.cancel_button.configure(state="normal" if running else "disabled")
         self.pause_button.configure(state="normal" if running else "disabled", text="Pause")
         if running:
@@ -2090,15 +2123,27 @@ class AnimeVfiPro:
             controls, text="START INTERPOLATION", width=210, fg_color="#2563eb", hover_color="#1d4ed8", command=self.start
         )
         self.start_button.pack(side="right", padx=8)
+        self.preview_button = ctk.CTkButton(
+            controls, text="Preview 2s", width=100, fg_color="#273449", hover_color="#334155",
+            command=lambda: self.start(preview=True),
+        )
+        self.preview_button.pack(side="right")
         self._render_queue()
         self._apply_theme(self.root)
         self._set_job_running(False)
         self._light_progress(False)
 
     def _settings(self, parent: ctk.CTkFrame) -> None:
-        ctk.CTkLabel(parent, text="JOB CONFIGURATION", font=("Segoe UI", 14, "bold"), text_color="#f8fafc").pack(
-            anchor="w", padx=16, pady=(12, 8)
+        title_row = ctk.CTkFrame(parent, fg_color="transparent")
+        title_row.pack(fill="x", padx=(16, 12), pady=(10, 6))
+        ctk.CTkLabel(title_row, text="JOB CONFIGURATION", font=("Segoe UI", 14, "bold"), text_color="#f8fafc").pack(
+            side="left"
         )
+        for name in reversed(PRESETS):
+            ctk.CTkButton(
+                title_row, text=name, width=88, height=26, fg_color="#273449", hover_color="#334155",
+                command=lambda preset=name: self.apply_preset(preset),
+            ).pack(side="right", padx=(6, 0))
         profile_card = ctk.CTkFrame(parent, fg_color="#111a2e", corner_radius=9)
         profile_card.pack(fill="x", padx=12, pady=(0, 6))
         # Model is GMFSS or RIFE; picking RIFE shows which RIFE version to run.
@@ -2123,7 +2168,7 @@ class AnimeVfiPro:
 
         interpolation_row = ctk.CTkFrame(profile_card, fg_color="transparent")
         interpolation_row.pack(fill="x", padx=8, pady=(0, 6))
-        interpolation_row.grid_columnconfigure((0, 1), weight=1, uniform="interpolation_fields")
+        interpolation_row.grid_columnconfigure((0, 1, 2), weight=1, uniform="interpolation_fields")
         multiplier_field = ctk.CTkFrame(interpolation_row, fg_color="transparent")
         multiplier_field.grid(row=0, column=0, sticky="ew")
         quality_field = ctk.CTkFrame(interpolation_row, fg_color="transparent")
@@ -2135,6 +2180,12 @@ class AnimeVfiPro:
         self._field(
             quality_field, "Interpolation Quality", variable=self.quality,
             options=["Fast", "Normal", "Quality"], compact=True,
+        )
+        duplicate_field = ctk.CTkFrame(interpolation_row, fg_color="transparent")
+        duplicate_field.grid(row=0, column=2, sticky="ew")
+        self._field(
+            duplicate_field, "Remove Duplicates", variable=self.duplicate_frames,
+            options=list(DUPLICATE_FRAME_MODES), compact=True,
         )
         # Shown only while Frame Rate is set to Custom.
         self.custom_fps_field = ctk.CTkFrame(interpolation_row, fg_color="transparent")
@@ -2316,6 +2367,7 @@ class AnimeVfiPro:
             ["Fast", "Normal", "Quality"],
         )
         option("Job Defaults", "default_output_format", "Default Output Format", OUTPUT_FORMATS)
+        option("Job Defaults", "default_duplicate_frames", "Default Remove Duplicates", list(DUPLICATE_FRAME_MODES))
         option(
             "Job Defaults",
             "default_slow_motion",
@@ -2372,6 +2424,15 @@ class AnimeVfiPro:
             "Interpolation Quality",
             "Fast is the quickest and uses less VRAM. Normal provides the best balance. "
             "Quality calculates motion at full scale for the highest accuracy.",
+        )
+        guide(
+            "Interpolation",
+            "Remove Duplicates",
+            "Anime often repeats each drawing for 2 or 3 frames, so the result still stutters. This moves evenly "
+            "from one drawing to the next instead. Length and audio timing stay the same.\n"
+            "Auto: repeats of up to 3 frames that are nearly identical.\n"
+            "Strong: longer repeats and noisier video, but small movements may be skipped.\n"
+            "Longer pauses stay still. Scenes where only the background keeps moving are not changed.",
         )
         guide(
             "Interpolation",
@@ -2746,6 +2807,7 @@ class AnimeVfiPro:
         self.quality.set(str(self.settings["default_interpolation_quality"]))
         self.output_format.set(str(self.settings["default_output_format"]))
         self.slow_motion.set(str(self.settings["default_slow_motion"]))
+        self.duplicate_frames.set(str(self.settings["default_duplicate_frames"]))
 
     @staticmethod
     def _load_settings() -> dict[str, object]:
@@ -2979,6 +3041,21 @@ class AnimeVfiPro:
             return custom_frame_rate_choice(self.custom_fps.get())
         return choice
 
+    def apply_preset(self, name: str) -> None:
+        if self.start_button.cget("state") == "disabled":
+            return
+        preset = PRESETS[name]
+        labels = list(self.backend_labels.values())
+        self.model_name.set(next(
+            (label for family in preset["model"] for label in labels if split_model_label(label)[0] == family),
+            labels[0],
+        ))
+        self.multiplier.set(preset["frame_rate"])
+        self.quality.set(preset["quality"])
+        self.slow_motion.set(preset["slow_motion"])
+        self.duplicate_frames.set(preset["duplicate_frames"])
+        self._log(f"Preset applied: {name}")
+
     def _model_changed(self, *_args: object) -> None:
         self._log(f"Model selected: {self.model_name.get()}")
 
@@ -3162,7 +3239,7 @@ class AnimeVfiPro:
         self._render_process_status()
         self.status.set("Queue is empty")
 
-    def start(self) -> None:
+    def start(self, preview: bool = False) -> None:
         if not self.items:
             messagebox.showwarning("Empty Queue", "Add at least one video before starting.")
             return
@@ -3175,9 +3252,13 @@ class AnimeVfiPro:
             return
         if not self._has_queue_access():
             return
-        if not self.output_dir.get().strip():
-            self.output_dir.set(str(self.items[0].path.parent))
-        output = Path(self.output_dir.get())
+        items = self.items[:1] if preview else list(self.items)
+        if preview:
+            output = PREVIEW_DIR
+        else:
+            if not self.output_dir.get().strip():
+                self.output_dir.set(str(self.items[0].path.parent))
+            output = Path(self.output_dir.get())
         try:
             output.mkdir(parents=True, exist_ok=True)
             free_space = shutil.disk_usage(output).free
@@ -3192,7 +3273,7 @@ class AnimeVfiPro:
         except ValueError as exc:
             messagebox.showerror("Custom Frame Rate", str(exc))
             return
-        for item in self.items:
+        for item in items:
             try:
                 info = probe_video(item.path)
             except (PipelineError, subprocess.CalledProcessError, OSError) as exc:
@@ -3209,7 +3290,8 @@ class AnimeVfiPro:
                 mode = str(self.settings["uhd_mode"])
                 self._log(f"4K input detected: {item.path.name} | 4K Processing Mode: {mode}")
         try:
-            self._log_job_estimate()
+            if not preview:
+                self._log_job_estimate()
             runtime_config = self._write_runtime_config()
         except (OSError, KeyError, ValueError) as exc:
             message = f"Oniflow could not prepare the interpolation job.\n\n{exc}"
@@ -3219,9 +3301,11 @@ class AnimeVfiPro:
         self.cancelled = False
         self.paused = False
         self.started_at = time.monotonic()
-        for item in self.items:
-            item.status = "Queued"
-        self._render_process_status()
+        self.preview_result = None
+        if not preview:
+            for item in self.items:
+                item.status = "Queued"
+            self._render_process_status()
         self._set_job_running(True)
         job_config = {
             "backend": next(
@@ -3235,13 +3319,39 @@ class AnimeVfiPro:
                 self.slow_motion.get().removesuffix("x") if self.slow_motion.get() != "Off" else "1"
             ),
             "scale": QUALITY_SCALES[self.quality.get()],
+            "remove_duplicates": DUPLICATE_FRAME_MODES[self.duplicate_frames.get()],
             "runtime_config": runtime_config,
         }
-        threading.Thread(target=self._run_queue, args=(output, job_config), daemon=True).start()
+        if preview:
+            threading.Thread(target=self._run_preview, args=(items[0].path, output, job_config), daemon=True).start()
+        else:
+            threading.Thread(target=self._run_queue, args=(items, output, job_config), daemon=True).start()
 
-    def _run_queue(self, output_dir: Path, job_config: dict[str, object]) -> None:
+    def _run_preview(self, source: Path, folder: Path, job_config: dict[str, object]) -> None:
+        """Interpolate a short piece of the first video with the current settings, then play it."""
+        clip = folder / f"{source.stem}_preview.mkv"
+        try:
+            for old in folder.iterdir():  # Oniflow's own folder: only earlier previews are in it.
+                try:
+                    old.unlink()
+                except OSError:
+                    pass  # Still open in a video player.
+            self.events.put(("log", f"Preview: {PREVIEW_SECONDS:g} seconds from the middle of {source.name}"))
+            cut_preview_clip(source, clip)
+        except Exception as exc:
+            self.events.put(("log", f"ERROR: The preview could not be prepared: {exc}"))
+            self.events.put(("done", 1))
+            return
+        if self.cancelled:
+            self.events.put(("done", 0))
+            return
+        self._run_queue([QueueItem(clip)], folder, job_config, preview=True)
+        clip.unlink(missing_ok=True)
+
+    def _run_queue(
+        self, queue_snapshot: list[QueueItem], output_dir: Path, job_config: dict[str, object], preview: bool = False
+    ) -> None:
         failures = 0
-        queue_snapshot = list(self.items)
         total_files = len(queue_snapshot)
         mode = str(job_config["mode"])
         backend = str(job_config["backend"])
@@ -3280,6 +3390,7 @@ class AnimeVfiPro:
                         "--backend", backend,
                         "--mode", mode, *frame_rate_arguments(frame_rate),
                         "--scale", str(job_config["scale"]),
+                        "--remove-duplicates", str(job_config["remove_duplicates"]),
                         "--config", str(runtime_config),
                         *engine_setting_arguments(self.settings),
                     ]
@@ -3361,6 +3472,7 @@ class AnimeVfiPro:
                     "--backend", backend,
                     "--mode", mode, *frame_rate_arguments(frame_rate),
                     "--scale", str(job_config["scale"]),
+                    "--remove-duplicates", str(job_config["remove_duplicates"]),
                     "--config", str(runtime_config),
                     *engine_setting_arguments(self.settings),
                 ]
@@ -3392,7 +3504,9 @@ class AnimeVfiPro:
                     item.status = "Cancelled"
                 elif return_code == 0:
                     item.status = "Success"
-                    if ACCESS_FEATURE_ENABLED:
+                    if preview:
+                        self.preview_result = output
+                    elif ACCESS_FEATURE_ENABLED:
                         self.events.put(("access_success", None))
                     try:
                         result_info = probe_video(output)
@@ -4082,9 +4196,12 @@ try {
                 if not self.cancelled:
                     self.progress.set(1)
                     self.progress_text.set("100%")
-                    if self.settings["open_output"]:
+                    if self.preview_result:
+                        self.status.set("Preview ready")
+                        os.startfile(self.preview_result)
+                    elif self.settings["open_output"]:
                         os.startfile(self.output_dir.get())
-                    if self.settings["notify_complete"]:
+                    if self.settings["notify_complete"] and not self.preview_result:
                         messagebox.showinfo("Oniflow", f"Processing completed. {payload} failed.")
         self.root.after(100, self._poll_events)
 

@@ -79,8 +79,9 @@ function oni_projectSelection() {
 }
 
 // Describe the selected layers. "footage": a video file used as is, interpolated straight
-// from the file. "render": a precomp, or footage with time remapping or stretch, which
-// After Effects renders to a file first. With no layer selected in the active comp, the
+// from the file. "ramp": a video whose speed is changed with Time Remap or Stretch; its file
+// is interpolated and the layer keeps its speed changes. "render": a precomp, conformed or
+// reversed footage, which After Effects renders to a file first. With no layer selected in the active comp, the
 // comps and videos selected in the Project panel are used instead.
 function oni_selection() {
     var comp = oni_activeComp();
@@ -106,8 +107,11 @@ function oni_selection() {
             info.fps = source.frameRate;
             var main = source.mainSource;
             var conformed = main.conformFrameRate && Math.abs(main.conformFrameRate - main.nativeFrameRate) > 0.001;
-            if (layer.timeRemapEnabled || layer.stretch !== 100 || conformed) {
+            if (conformed || layer.stretch <= 0) {
                 info.kind = "render";
+            } else if (layer.timeRemapEnabled || layer.stretch !== 100) {
+                info.kind = "ramp";
+                info.file = source.file.fsName;
             } else {
                 info.kind = "footage";
                 info.file = source.file.fsName;
@@ -119,6 +123,46 @@ function oni_selection() {
         result.layers.push(info);
     }
     return oni_json(result);
+}
+
+// The part of the source a speed-changed layer uses, in source seconds, and its slowest
+// speed (1 = normal). Holds and pauses do not count as slow.
+function oni_rampRange(layerId) {
+    var comp = oni_activeComp();
+    var layer = comp ? oni_layerById(comp, layerId) : null;
+    if (!layer) return oni_json({ error: "The selected layer was not found." });
+    var duration = layer.source.duration;
+    if (!layer.timeRemapEnabled) {
+        var speed = 100 / layer.stretch;
+        return oni_json({
+            start: Math.max(0, (layer.inPoint - layer.startTime) * speed),
+            end: Math.min(duration, (layer.outPoint - layer.startTime) * speed),
+            speed: speed
+        });
+    }
+    var remap = layer.property("ADBE Time Remapping");
+    var low = duration, high = 0, slowest = 0, previous = null;
+    var frames = Math.max(1, Math.round((layer.outPoint - layer.inPoint) / comp.frameDuration));
+    for (var f = 0; f <= frames; f++) {
+        var value = remap.valueAtTime(layer.inPoint + f * comp.frameDuration, false);
+        low = Math.min(low, value);
+        high = Math.max(high, value);
+        if (previous !== null) {
+            var step = Math.abs(value - previous) / comp.frameDuration;
+            if (step > 0.02 && (slowest === 0 || step < slowest)) slowest = step;
+        }
+        previous = value;
+    }
+    // Every keyframe must stay inside the new file. An expression can point anywhere.
+    for (var k = 1; k <= remap.numKeys; k++) {
+        low = Math.min(low, remap.keyValue(k));
+        high = Math.max(high, remap.keyValue(k));
+    }
+    if (remap.expressionEnabled) {
+        low = 0;
+        high = duration;
+    }
+    return oni_json({ start: Math.max(0, low), end: Math.min(duration, high), speed: slowest || 1 });
 }
 
 function oni_pickTemplate(outputModule) {
@@ -246,6 +290,48 @@ function oni_placeResult(layerId, file, kind, label, offset, hideOriginal) {
         layer.selected = false;
         return oni_json({ name: result.name });
     } catch (error) {
+        return oni_json({ error: "The result could not be added: " + error.toString() });
+    } finally {
+        app.endUndoGroup();
+    }
+}
+
+// Put an interpolated video under a copy of a speed-changed layer: its Time Remap keyframes,
+// easing, stretch, masks and effects stay. start: source time of the new file's first frame.
+function oni_placeRamp(layerId, file, label, start, hideOriginal) {
+    var comp = oni_activeComp();
+    if (!comp) return oni_json({ error: "The composition is no longer active." });
+    var layer = oni_layerById(comp, layerId);
+    if (!layer) return oni_json({ error: "The original layer was not found." });
+    app.beginUndoGroup("Oniflow Interpolate");
+    var result = null;
+    try {
+        var footage = app.project.importFile(new ImportOptions(new File(file)));
+        footage.parentFolder = oni_rendersFolder();
+        var inPoint = layer.inPoint;
+        var outPoint = layer.outPoint;
+        result = layer.duplicate();
+        if (layer.timeRemapEnabled) {
+            // Moving every value by the same amount leaves speeds and easing as they are.
+            var remap = result.property("ADBE Time Remapping");
+            for (var k = 1; start > 0 && k <= remap.numKeys; k++) {
+                remap.setValueAtKey(k, Math.max(0, remap.keyValue(k) - start));
+            }
+            result.replaceSource(footage, false);
+        } else {
+            result.replaceSource(footage, false);
+            result.startTime = layer.startTime + start * layer.stretch / 100;
+        }
+        result.inPoint = inPoint;
+        result.outPoint = outPoint;
+        result.name = layer.name + " [Oniflow " + label + "]";
+        if (result.hasAudio) result.audioEnabled = false;
+        if (hideOriginal !== false) layer.enabled = false;
+        result.selected = true;
+        layer.selected = false;
+        return oni_json({ name: result.name });
+    } catch (error) {
+        if (result) result.remove();
         return oni_json({ error: "The result could not be added: " + error.toString() });
     } finally {
         app.endUndoGroup();
