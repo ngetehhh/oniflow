@@ -24,6 +24,7 @@ const DEFAULT_PANEL_SETTINGS = {
   rifeVersion: "", // last RIFE version picked, used again when RIFE is chosen
   customFps: "60",
   quality: "",
+  useDuplicates: false, // off: the Duplicates row is hidden and nothing is removed
   duplicateFrames: "Off", // Off | Auto | Strong
   outputMode: "project",
   outputFolder: "",
@@ -840,6 +841,8 @@ function renderSettings() {
   applyBackground();
   markSegmented("quality", s.quality);
   markSegmented("duplicate-frames", s.duplicateFrames);
+  $("duplicate-row").classList.toggle("hidden", !s.useDuplicates);
+  $("use-duplicates").checked = s.useDuplicates;
   markSegmented("output-mode", s.outputMode);
   markSegmented("output-format", s.outputFormat);
   $("hide-original").checked = s.hideOriginal;
@@ -1215,7 +1218,7 @@ async function interpolateLayer(item, folder) {
       format,
       frame_rate: target.choice,
       quality: state.settings.quality,
-      duplicate_frames: state.settings.duplicateFrames,
+      duplicate_frames: state.settings.useDuplicates ? state.settings.duplicateFrames : "Off",
       backend: state.settings.backend,
     }));
     setItem(item, "loading", `Starting the Oniflow engine for ${layer.name}…`);
@@ -1390,6 +1393,7 @@ function start() {
   bindSlider("bg-amount", "bgAmount");
   bindSlider("bg-dim", "bgDim");
   $("bg-browse").addEventListener("click", browseBackground);
+  $("use-duplicates").addEventListener("change", (event) => setSetting("useDuplicates", event.target.checked));
   $("hide-original").addEventListener("change", (event) => setSetting("hideOriginal", event.target.checked));
   $("open-folder").addEventListener("change", (event) => setSetting("openFolder", event.target.checked));
   $("browse").addEventListener("click", browseFolder);
