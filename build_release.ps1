@@ -82,7 +82,6 @@ if (-not $SkipRuntimeCopy) {
     Copy-Item -Path (Join-Path $DependencySitePackages "*") -Destination $PortableSitePackages -Recurse -Force
 }
 $SitePackages = Join-Path $PortableRuntime "Lib\site-packages"
-if (-not $SkipRuntimePrune) {
 $PrunedRuntimePackages = @(
     "PyInstaller",
     "pyinstaller-*",
@@ -130,11 +129,79 @@ $PrunedRuntimePackages = @(
     "pip",
     "pip-*",
     "setuptools",
-    "setuptools-*"
+    "setuptools-*",
+    # Never used by Oniflow; they came with the build computer's Python. gallery_dl is GPL.
+    "_cffi_backend*",
+    "_pyinstaller_hooks_contrib",
+    "_soundfile*",
+    "_yaml",
+    "altgraph*",
+    "annotated_doc*",
+    "annotated_types*",
+    "antlr4*",
+    "anyio*",
+    "beautifulsoup4-*",
+    "blinker*",
+    "bs4",
+    "cffi*",
+    "click*",
+    "cloudpickle*",
+    "dateutil",
+    "demucs*",
+    "dora*",
+    "dotenv",
+    "einops*",
+    "fastapi*",
+    "flask*",
+    "gallery_dl*",
+    "gdown*",
+    "greenlet*",
+    "h11*",
+    "httptools*",
+    "isympy.py",
+    "itsdangerous*",
+    "julius*",
+    "lameenc*",
+    "markupsafe*",
+    "mpmath*",
+    "omegaconf*",
+    "openunmix*",
+    "ordlookup",
+    "pandas*",
+    "pefile*",
+    "peutils.py",
+    "pycparser*",
+    "pydantic*",
+    "pydevd_plugins",
+    "pyee*",
+    "pysocks-*",
+    "python_dateutil-*",
+    "python_dotenv-*",
+    "pytz*",
+    "pywin32_ctypes-*",
+    "pyyaml-*",
+    "retrying*",
+    "socks.py",
+    "sockshandler.py",
+    "soundfile*",
+    "soupsieve*",
+    "starlette*",
+    "submitit*",
+    "torchaudio*",
+    "treetable*",
+    "typing_inspection*",
+    "tzdata*",
+    "uvicorn*",
+    "watchfiles*",
+    "websockets*",
+    "wheel*",
+    "win32ctypes",
+    "yaml"
 )
 foreach ($PackagePattern in $PrunedRuntimePackages) {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $SitePackages $PackagePattern)
 }
+if (-not $SkipRuntimePrune) {
 $PrunedRuntimePaths = @(
     (Join-Path $PortableRuntime "include"),
     (Join-Path $PortableRuntime "Lib\site-packages\torch\include"),
@@ -192,12 +259,17 @@ foreach ($Document in $ReleaseDocuments) {
 New-Item -ItemType Directory -Force (Join-Path $ReleaseRoot "tools") | Out-Null
 # Copy only when different: a running ffmpeg (an After Effects panel job, say) locks the file.
 foreach ($Tool in @("ffmpeg", "ffprobe")) {
-    $ToolSource = (Get-Command $Tool).Source
+    $ToolSource = Join-Path $Root "tools\$Tool.exe"
+    # GPL builds bring duties Oniflow does not meet, so only the LGPL build may be shipped.
+    if (-not (Test-Path $ToolSource) -or ((& $ToolSource -version) -match "--enable-(gpl|nonfree)")) {
+        throw "tools\$Tool.exe must be the LGPL build of FFmpeg."
+    }
     $ToolTarget = Join-Path $ReleaseRoot "tools\$Tool.exe"
     if (-not (Test-Path $ToolTarget) -or (Get-FileHash $ToolSource).Hash -ne (Get-FileHash $ToolTarget).Hash) {
         Copy-Item -Force $ToolSource $ToolTarget
     }
 }
+Copy-Item -Force (Join-Path $Root "tools\ffmpeg-LICENSE.txt"), (Join-Path $Root "tools\ffmpeg-README.txt") (Join-Path $ReleaseRoot "tools")
 $PreviousBytecodeSetting = $env:PYTHONDONTWRITEBYTECODE
 $env:PYTHONDONTWRITEBYTECODE = "1"
 & (Join-Path $PortableRuntime "python.exe") -c "import cv2, numpy, skvideo.io, torch; print('Standalone runtime OK:', torch.__version__, torch.cuda.is_available())"

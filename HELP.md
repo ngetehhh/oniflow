@@ -50,7 +50,9 @@ Use Fast quality, reduce FPS Multiplier, or select Memory Saver.
 
 ### Unsupported encoder
 
-Select H.264 or update the NVIDIA graphics driver.
+Select H.264 or update the graphics driver.
+
+PCs without an NVIDIA or AMD video encoder use the one in Windows. On Windows N editions, install the Media Feature Pack first.
 
 ### Output drive is full
 

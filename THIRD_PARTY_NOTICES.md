@@ -14,12 +14,13 @@ Oniflow uses third-party components. This document is not a final license audit.
 | TorchVision | BSD |
 | OpenCV Python | Apache-2.0 |
 | CustomTkinter | CC0-1.0 according to package metadata |
-| tkinterdnd2 | License must be confirmed from the source distribution |
+| tkinterdnd2 | MIT according to package metadata |
+| FFmpeg (ffmpeg.exe, ffprobe.exe) | LGPL-3.0-or-later build, unmodified; license, build and source: `tools\ffmpeg-README.txt` |
 | scikit-video | BSD |
 | NumPy | BSD-3-Clause |
 
-The GMFSS_Fortuna author confirmed on 2026-06-14 that the MIT License covers its code and model weights, commercial use included (https://github.com/98mxr/GMFSS_Fortuna/issues/14). Oniflow must not be sold with GMFSS until the softmax-splatting license is settled. The current FFmpeg build enables GPL components. Distribution must comply with all applicable obligations.
+The GMFSS_Fortuna author confirmed on 2026-06-14 that the MIT License covers its code and model weights, commercial use included (https://github.com/98mxr/GMFSS_Fortuna/issues/14). Oniflow must not be sold with GMFSS until the softmax-splatting license is settled. Host the FFmpeg source code next to the downloads of every release that includes FFmpeg.
 
-Complete a separate audit for tkinterdnd2, codecs, model weights, icons, fonts, and visual assets before commercial release.
+Complete a separate audit for codecs (including H.264, HEVC and AAC patents), model weights, icons, fonts, and visual assets before commercial release.
 
 This document is not legal advice. Confirm all licenses and distribution rights with qualified legal counsel.

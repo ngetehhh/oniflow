@@ -27,7 +27,6 @@ SCENE_RE = re.compile(r"pts_time:(?P<time>[0-9.]+)")
 # A job's temporary folder carries the process ID of the job, see remove_abandoned_temp().
 JOB_TEMP_RE = re.compile(r"anime-vfi-job(\d+)-")
 BATCH_ITEM_RE = re.compile(r"VFI_BATCH_ITEM (\d+) ")
-DROP_RE = re.compile(r"\bdrop pts:")
 WINDOWS_CREATION_FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
@@ -278,38 +277,9 @@ def detect_scenes(path: Path, threshold: float) -> list[float]:
     return [float(match.group("time")) for match in SCENE_RE.finditer(result.stderr)]
 
 
-def count_duplicate_frames(path: Path, similarity: float) -> int:
-    ffmpeg = require_tool("ffmpeg")
-    result = subprocess.run(
-        [
-            ffmpeg,
-            "-hide_banner",
-            "-loglevel",
-            "debug",
-            "-i",
-            str(path),
-            "-vf",
-            f"mpdecimate=hi={similarity}:lo={similarity}:frac=1",
-            "-an",
-            "-f",
-            "null",
-            "-",
-        ],
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        capture_output=True,
-        creationflags=WINDOWS_CREATION_FLAGS,
-    )
-    if result.returncode:
-        raise PipelineError("Deteksi held frame gagal.\n" + result.stderr[-1200:])
-    return len(DROP_RE.findall(result.stderr))
-
-
-def analyze(input_path: Path, report_path: Path, scene_threshold: float, duplicate_threshold: int) -> None:
+def analyze(input_path: Path, report_path: Path, scene_threshold: float) -> None:
     info = probe_video(input_path)
     scenes = detect_scenes(input_path, scene_threshold)
-    duplicates = count_duplicate_frames(input_path, duplicate_threshold)
     report = {
         "input": str(input_path.resolve()),
         "video": asdict(info),
@@ -317,9 +287,6 @@ def analyze(input_path: Path, report_path: Path, scene_threshold: float, duplica
             "scene_threshold": scene_threshold,
             "scene_changes": len(scenes),
             "scene_change_times": scenes,
-            "duplicate_threshold": duplicate_threshold,
-            "estimated_duplicate_frames": duplicates,
-            "duplicate_ratio": None if duplicates < 0 else round(duplicates / max(info.frame_count, 1), 5),
         },
         "recommendation": {
             "engine": "gmfss",
@@ -586,11 +553,13 @@ def mux_final(
             # AMD cards before the RX 7000-series have no AV1 encoder.
             attempts.append(("H.264 AMD AMF fallback", amf_variant(h264_command, "h264_nvenc")))
 
-        software_command = replace_option(h264_command, "-c:v", "libx264")
-        software_command = replace_option(software_command, "-preset", "medium")
-        software_command = remove_command_options(software_command, {"-cq", "-multipass", "-tune"})
+        # Windows' own encoder: the bundled FFmpeg is the LGPL build, without x264.
+        # Measured at 1080p: quality 90 is slightly better than x264 at crf 16, in a larger file.
+        software_command = replace_option(h264_command, "-c:v", "h264_mf")
+        software_command = replace_option(software_command, "-pix_fmt", "nv12")
+        software_command = remove_command_options(software_command, {"-preset", "-cq", "-multipass", "-tune"})
         output_argument = software_command.pop()
-        software_command.extend(["-crf", "16", output_argument])
+        software_command.extend(["-rate_control", "quality", "-quality", "90", output_argument])
         attempts.append(("H.264 software fallback", software_command))
         if not nvidia_driver_present():
             attempts = [(name, arguments) for name, arguments in attempts
@@ -980,11 +949,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="Periksa kesiapan sistem.")
 
-    analyze_parser = sub.add_parser("analyze", help="Analisis scene dan held frame.")
+    analyze_parser = sub.add_parser("analyze", help="Analisis scene.")
     analyze_parser.add_argument("input", type=existing_file)
     analyze_parser.add_argument("--report", type=Path, default=Path("outputs/analysis.json"))
     analyze_parser.add_argument("--scene-threshold", type=float, default=0.32)
-    analyze_parser.add_argument("--duplicate-threshold", type=int, default=768)
 
     run_parser = sub.add_parser("run", help="Jalankan interpolasi.")
     run_parser.add_argument("input", type=existing_file)
@@ -1071,7 +1039,7 @@ def main() -> int:
         if args.command == "doctor":
             doctor()
         elif args.command == "analyze":
-            analyze(args.input, args.report, args.scene_threshold, args.duplicate_threshold)
+            analyze(args.input, args.report, args.scene_threshold)
         elif args.command == "run":
             root = Path(__file__).resolve().parent
             access_ok, access_message = verify_runtime_access(root, require_manifest=(root / "integrity-manifest.json").is_file())

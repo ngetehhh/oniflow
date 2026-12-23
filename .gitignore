@@ -15,6 +15,7 @@ offline_license_admin.py
 offline_license_gui.py
 
 work/
+tools/
 release/
 patches/
 dist/

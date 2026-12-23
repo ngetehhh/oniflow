@@ -888,6 +888,12 @@ class UpscaleTests(unittest.TestCase):
         self.assertEqual(done, ["a.mp4", "c.mp4"])
         self.assertEqual(single.call_args.args[-2:], ("auto", 2))
 
+    def test_no_gpl_ffmpeg_features(self):
+        for name in ("anime_vfi.py", "anime_vfi_gui.py", "ae-extension/main.js", "patches/GMFSS_Fortuna/engine_video.py"):
+            source = (ROOT / name).read_text(encoding="utf-8")
+            for feature in ('"libx264"', '"libx265"', "mpdecimate="):
+                self.assertNotIn(feature, source, name)
+
     def test_too_large_result_is_refused_before_the_work_starts(self):
         anime_vfi.check_upscale(self.INFO, 4)
         with self.assertRaises(anime_vfi.PipelineError):

@@ -33,7 +33,7 @@ import skvideo.io
 INTERMEDIATE_ENCODERS = (
     ["-c:v", "hevc_nvenc", "-preset", "p1", "-rc", "constqp", "-qp", "8"],
     ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "8", "-qp_p", "8"],
-    ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "6"],
+    ["-c:v", "mpeg4", "-q:v", "1", "-qmin", "1"],  # on the processor; x264 is not in the LGPL FFmpeg
 )
 _intermediate_encoder = None
 
