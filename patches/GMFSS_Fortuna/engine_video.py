@@ -78,6 +78,40 @@ def exact_rate(fps):
     return f"{rate.numerator}/{rate.denominator}"
 
 
+# FFmpeg's default conversion rounds down, which darkens the picture a little on every pass.
+EXACT_COLORS = "flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp"
+# Matrices the writer can use, by ffprobe name; the others are stored as BT.709.
+COLOR_MATRICES = {"bt709": "bt709", "smpte170m": "bt601", "bt470bg": "bt601", "fcc": "fcc",
+                  "smpte240m": "smpte240m", "bt2020nc": "bt2020"}
+COLOR_LABELS = {
+    "color_primaries": {"bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m", "bt2020", "smpte431", "smpte432"},
+    "color_transfer": {"bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m", "linear", "iec61966-2-1",
+                       "bt2020-10", "bt2020-12", "smpte2084", "arib-std-b67"},
+}
+
+
+def read_video(path):
+    """The video's frames as RGB."""
+    return skvideo.io.vreader(str(path), outputdict={"-vf": f"scale={EXACT_COLORS},format=rgb24"})
+
+
+def color_filter(source):
+    """Filter that stores RGB frames with the colour matrix and labels of the source video, so
+    players show the same colours. FFmpeg reads a video without a label as BT.601; written back
+    the same way, and without a label, it also keeps its values."""
+    video = skvideo.io.ffprobe(str(source)).get("video", {})
+    space = video.get("@color_space", "unknown")
+    rgb = video.get("@pix_fmt", "").startswith(("gbr", "rgb", "bgr", "argb", "abgr"))
+    if rgb or space not in COLOR_MATRICES and space not in ("unknown", "unspecified"):
+        space = "bt709"
+    labels = {"colorspace": space if space in COLOR_MATRICES else "unknown"}
+    for name, option in (("color_primaries", "color_primaries"), ("color_transfer", "color_trc")):
+        value = video.get("@" + name)
+        labels[option] = value if value in COLOR_LABELS[name] else "unknown"
+    return (f"scale=out_color_matrix={COLOR_MATRICES.get(space, 'bt601')}:out_range=tv:{EXACT_COLORS},format=yuv420p,"
+            f"setparams=range=tv:" + ":".join(f"{option}={value}" for option, value in labels.items()))
+
+
 class PipeVideoWriter:
     """cv2.VideoWriter-compatible writer that streams BGR frames into ffmpeg.
 
@@ -85,13 +119,13 @@ class PipeVideoWriter:
     pixel column or row (as OpenCV's writer did); Oniflow's mux step expects it.
     """
 
-    def __init__(self, path, fps, width, height, encoder):
+    def __init__(self, path, fps, width, height, encoder, source):
         self.width = width - width % 2
         self.height = height - height % 2
         command = [
             ffmpeg_command(), "-hide_banner", "-loglevel", "error", "-y",
             "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{self.width}x{self.height}", "-r", exact_rate(fps),
-            "-i", "-", "-an", *encoder, "-pix_fmt", "yuv420p", path,
+            "-i", "-", "-an", "-vf", color_filter(source), *encoder, "-pix_fmt", "yuv420p", path,
         ]
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE)
 
@@ -107,12 +141,13 @@ class PipeVideoWriter:
             raise RuntimeError(f"ffmpeg failed to write the intermediate video (exit {self.process.returncode})")
 
 
-def open_video_writer(path, fps, width, height, fourcc):
+def open_video_writer(path, fps, width, height, fourcc, source):
+    """Writer for the engine's result; source is the video whose colours it keeps."""
     encoder = pick_intermediate_encoder()
     if encoder is None:
         print("VFI_NOTICE ffmpeg intermediate encoder unavailable; using OpenCV mp4v", flush=True)
         return cv2.VideoWriter(path, fourcc, fps, (width, height))
-    return PipeVideoWriter(path, fps, width, height, encoder)
+    return PipeVideoWriter(path, fps, width, height, encoder, source)
 
 
 class EngineError(RuntimeError):
@@ -171,7 +206,7 @@ def is_scene_cut(motion_difference, color_difference, threshold):
 # Anime is often drawn on twos or threes: every drawing stays for 2-3 frames. Removing the
 # repeats lets the motion run evenly from one drawing to the next.
 # mode: (largest difference between repeats, most frames from one drawing to the next).
-# A drawing held longer than that is a pause the animator wanted, and stays one.
+# A drawing held longer than that is a pause the animator wanted: all its frames are kept.
 DUPLICATE_MODES = {"off": None, "auto": (0.012, 4), "strong": (0.024, 6)}
 
 
@@ -190,7 +225,8 @@ def duplicate_difference(first, second):
 def drawings(frames, mode="off"):
     """Yield (position, frame) for each frame to interpolate between, without the repeats.
 
-    The first and last frame always stay, so the video keeps its length and timing.
+    The first and last frame always stay, so the video keeps its length and timing. Steps are
+    never longer than the mode allows, which also bounds the frames made at once per step.
     """
     settings = DUPLICATE_MODES[mode]
     if settings is None:
@@ -198,19 +234,20 @@ def drawings(frames, mode="off"):
         return
     threshold, longest_step = settings
     drawing = None  # signature of the drawing on screen
-    start = 0       # position of the last frame handed out
-    repeat = None   # latest repeat of it
+    repeats = []    # its repeats so far
+    pause = False   # it is held too long to be a repeat
     for position, frame in enumerate(frames):
         signature = duplicate_signature(frame)
         if drawing is not None and duplicate_difference(drawing, signature) <= threshold:
-            repeat = (position, frame)
+            repeats.append((position, frame))
+            if pause or len(repeats) >= longest_step:
+                yield from repeats
+                repeats, pause = [], True
             continue
-        if repeat is not None and position - start > longest_step:
-            yield repeat
         yield position, frame
-        drawing, start, repeat = signature, position, None
-    if repeat is not None:
-        yield repeat
+        drawing, repeats, pause = signature, [], False
+    if repeats:
+        yield repeats[-1]
 
 
 def output_frame_step(source_fps, output_fps, multi):

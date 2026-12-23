@@ -20,7 +20,8 @@ import cv2
 import numpy as np
 
 from engine_video import (
-    EngineError, color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, run_image_program, skvideo,
+    EngineError, color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, read_video,
+    run_image_program,
 )
 
 FOLDER = Path(__file__).resolve().parent / "rife-vulkan"
@@ -131,10 +132,10 @@ def process_video(args):
     grid = time_grid(step)
     print(f"{args.video}: {total_pairs + 1} frames, {source_fps} to {fps} fps, RIFE 4.6 Vulkan", flush=True)
 
-    reader = drawings(skvideo.io.vreader(args.video), args.remove_duplicates)
+    reader = drawings(read_video(args.video), args.remove_duplicates)
     _, previous = next(reader)
     height, width = previous.shape[:2]
-    writer = open_video_writer(args.output, fps, width, height, cv2.VideoWriter_fourcc(*"mp4v"))
+    writer = open_video_writer(args.output, fps, width, height, cv2.VideoWriter_fourcc(*"mp4v"), args.video)
     pairs_per_chunk = max(1, min(CHUNK_OUTPUTS // grid, CHUNK_BYTES // previous.nbytes))
     position = Fraction(0)  # time of the next output frame, in source frames
     done_pairs = scene_cuts = removed_duplicates = 0

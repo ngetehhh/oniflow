@@ -839,11 +839,28 @@ class DuplicateFrameTests(unittest.TestCase):
     def test_animation_on_twos_and_threes(self):
         self.assertEqual(self.positions([0, 0, 1, 1, 1, 2, 2, 3], "auto"), [0, 2, 5, 7])
 
+    def test_long_pause_keeps_its_frames(self):
+        # A slow drift inside a pause must not become a freeze, nor one huge step in graphics memory.
+        self.assertEqual(self.positions([0] * 30 + [1, 1, 2], "auto"), [*range(31), 32])
+        for mode, (_, longest) in list(self.engine.DUPLICATE_MODES.items())[1:]:
+            result = self.positions([0] * longest + [1] * (longest + 1) + [2] * 40, mode)
+            self.assertLessEqual(max(b - a for a, b in zip(result, result[1:])), longest)
+
+    def test_result_keeps_the_colors_of_the_source(self):
+        def stored(**video):
+            with patch.object(self.engine.skvideo.io, "ffprobe", return_value={"video": {f"@{k}": v for k, v in video.items()}}):
+                return self.engine.color_filter("a.mp4")
+
+        hd = stored(pix_fmt="yuv420p", color_space="bt709", color_primaries="bt709", color_transfer="bt709")
+        self.assertIn("out_color_matrix=bt709", hd)
+        self.assertIn("colorspace=bt709:color_primaries=bt709:color_trc=bt709", hd)
+        plain = stored(pix_fmt="yuv420p")  # read as BT.601, so stored as BT.601, without a label
+        self.assertIn("out_color_matrix=bt601", plain)
+        self.assertIn("colorspace=unknown:color_primaries=unknown:color_trc=unknown", plain)
+        self.assertIn("colorspace=bt709", stored(pix_fmt="gbrp", color_space="gbr"))
+
     def test_full_animation_is_untouched(self):
         self.assertEqual(self.positions([0, 1, 2, 3], "strong"), [0, 1, 2, 3])
-
-    def test_long_pause_stays_still(self):
-        self.assertEqual(self.positions([0] * 10 + [1, 1, 2], "auto"), [0, 9, 10, 12])
 
     def test_repeats_at_the_end_keep_the_length(self):
         self.assertEqual(self.positions([0, 1, 1, 1], "auto"), [0, 1, 3])

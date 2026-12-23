@@ -13,7 +13,7 @@ from pathlib import Path
 
 import cv2
 
-from engine_video import EngineError, open_video_writer, run_image_program, skvideo
+from engine_video import EngineError, open_video_writer, read_video, run_image_program
 
 FOLDER = Path(__file__).resolve().parent / "upscale-vulkan"
 PROGRAM = FOLDER / "realesrgan-ncnn-vulkan.exe"
@@ -65,8 +65,8 @@ def process_video(args):
     capture.release()
     print(f"{args.video}: {total} frames, upscaling {args.factor}x to {width}x{height}", flush=True)
     chunk = max(IMAGE_THREADS, CHUNK_BYTES // (width * height * 3))
-    reader = iter(skvideo.io.vreader(args.video))
-    writer = open_video_writer(args.output, fps, width, height, cv2.VideoWriter_fourcc(*"mp4v"))
+    reader = iter(read_video(args.video))
+    writer = open_video_writer(args.output, fps, width, height, cv2.VideoWriter_fourcc(*"mp4v"), args.video)
     workspace = Path(tempfile.mkdtemp(prefix="upscale-", dir=Path(args.output).resolve().parent))
     source, target = workspace / "in", workspace / "out"
     done = 0

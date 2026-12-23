@@ -9,7 +9,7 @@ import torch
 import argparse
 import numpy as np
 
-from engine_video import FFMPEG_EXE, color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, skvideo
+from engine_video import FFMPEG_EXE, color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, read_video, skvideo
 from tqdm import tqdm
 from torch.nn import functional as F
 import warnings
@@ -307,7 +307,7 @@ def upload_frame(frame):
 
 def download_frame(image):
     """Image from the model, 0-1, back to an RGB frame. The GPU puts the bytes in order."""
-    return (image[0] * 255.).byte().permute(1, 2, 0).contiguous().cpu().numpy()
+    return (image[0] * 255.).round().clamp(0, 255).byte().permute(1, 2, 0).contiguous().cpu().numpy()
 
 def pad_image(img):
     if(args.fp16):
@@ -328,7 +328,7 @@ def process_video(user_args):
             args.fps = fps * args.multi
         else:
             fpsNotAssigned = False
-        videogen = skvideo.io.vreader(args.video)
+        videogen = read_video(args.video)
         lastframe = next(videogen)
         fourcc = cv2.VideoWriter_fourcc('m', 'p', '4', 'v')
         video_path_wo_ext, ext = os.path.splitext(args.video)
@@ -361,7 +361,7 @@ def process_video(user_args):
             vid_out_name = args.output
         else:
             vid_out_name = '{}_{}X_{}fps.{}'.format(video_path_wo_ext, args.multi, int(np.round(args.fps)), args.ext)
-        vid_out = open_video_writer(vid_out_name, args.fps, w, h, fourcc)
+        vid_out = open_video_writer(vid_out_name, args.fps, w, h, fourcc, args.video)
 
     if args.montage:
         left = w // 4
