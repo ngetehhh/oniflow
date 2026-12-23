@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import html
 import json
 import os
+import re
 import secrets
 import sqlite3
 import urllib.parse
@@ -20,6 +22,13 @@ from pathlib import Path
 FREE_DAILY_CLIP_LIMIT = 15
 DATABASE = Path(os.environ.get("ONIFLOW_ACTIVATION_DB", Path(__file__).with_name("activation.db")))
 ADMIN_PASSWORD = os.environ.get("ONIFLOW_ADMIN_PASSWORD", "")
+TRIAL_DAYS = int(os.environ.get("ONIFLOW_TRIAL_DAYS", "7"))
+# Signs the licenses. Whoever has this file can make licenses, so it stays on the server.
+LICENSE_KEY = Path(os.environ.get(
+    "ONIFLOW_LICENSE_KEY", Path(__file__).resolve().parent / "private" / "offline-license-private.json"
+))
+LICENSE_DEVICE_RE = re.compile(r"(?:[0-9A-F]{8}-){3}[0-9A-F]{8}")
+MAX_REQUEST_BYTES = 64 * 1024
 ADMIN_SESSIONS: dict[str, str] = {}
 
 
@@ -79,6 +88,18 @@ def connect() -> sqlite3.Connection:
             activated_at TEXT NOT NULL,
             PRIMARY KEY (code, device_id)
         );
+        CREATE TABLE IF NOT EXISTS trials (
+            device_id TEXT PRIMARY KEY,
+            device_name TEXT NOT NULL,
+            started_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS licenses (
+            code TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            device_name TEXT NOT NULL,
+            activated_at TEXT NOT NULL,
+            PRIMARY KEY (code, device_id)
+        );
         """
     )
     return connection
@@ -86,6 +107,33 @@ def connect() -> sqlite3.Connection:
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def signed_license(device_id: str, licensed_to: str, started: datetime, days: int) -> dict[str, object]:
+    """The same signed file offline_license_admin.py makes. days counts from started; 0 never expires."""
+    try:
+        from offline_license import canonical_payload
+        from offline_license_admin import sign
+
+        private_key = json.loads(LICENSE_KEY.read_text(encoding="utf-8"))
+    except (ImportError, OSError, json.JSONDecodeError):
+        raise ValueError("Licenses are not set up on this server yet.") from None
+    payload: dict[str, object] = {
+        "product": "Oniflow",
+        "license_id": secrets.token_hex(12).upper(),
+        "licensed_to": licensed_to,
+        "device_id": device_id,
+        "issued_at": now().isoformat(),
+        "expires_at": (started + timedelta(days=days)).isoformat() if days else "",
+    }
+    return {"payload": payload, "signature": base64.b64encode(sign(canonical_payload(payload), private_key)).decode("ascii")}
+
+
+def license_device(payload: dict[str, object]) -> tuple[str, str]:
+    device_id = str(payload["device_id"]).strip().upper()
+    if not LICENSE_DEVICE_RE.fullmatch(device_id):
+        raise ValueError("The Device ID is invalid.")
+    return device_id, str(payload.get("device_name", "Unknown device"))[:120]
 
 
 def device_status(connection: sqlite3.Connection, device_id: str, token: str) -> dict[str, object]:
@@ -125,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_form(self) -> dict[str, str]:
         length = int(self.headers.get("Content-Length", "0"))
+        if not 0 <= length <= MAX_REQUEST_BYTES:
+            raise ValueError("The request is too large.")
         parsed = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8"))
         return {key: values[0] for key, values in parsed.items()}
 
@@ -184,9 +234,9 @@ class Handler(BaseHTTPRequestHandler):
         }
         codes = connection.execute(
             """
-            SELECT c.*, COUNT(a.device_id) AS used_devices
-            FROM codes c LEFT JOIN activations a ON a.code = c.code
-            GROUP BY c.code ORDER BY c.created_at DESC
+            SELECT c.*, (SELECT COUNT(*) FROM activations a WHERE a.code = c.code)
+                      + (SELECT COUNT(*) FROM licenses l WHERE l.code = c.code) AS used_devices
+            FROM codes c ORDER BY c.created_at DESC
             """
         ).fetchall()
         devices = connection.execute(
@@ -203,12 +253,25 @@ class Handler(BaseHTTPRequestHandler):
             ORDER BY a.activated_at DESC LIMIT 50
             """
         ).fetchall()
+        licenses = connection.execute("SELECT * FROM licenses ORDER BY activated_at DESC LIMIT 200").fetchall()
+        trials = connection.execute("SELECT * FROM trials ORDER BY started_at DESC LIMIT 200").fetchall()
         connection.close()
+        license_rows = "".join(
+            f"<tr><td>{html.escape(row['code'])}</td><td>{html.escape(row['device_name'])}<br>"
+            f"<span class=\"muted\">{html.escape(row['device_id'])}</span></td><td>{format_date(row['activated_at'])}</td>"
+            f"<td>{self.admin_form('/admin/licenses/release', csrf, 'Free this device', code=row['code'], device_id=row['device_id'])}</td></tr>"
+            for row in licenses
+        )
+        trial_rows = "".join(
+            f"<tr><td>{html.escape(row['device_name'])}<br><span class=\"muted\">{html.escape(row['device_id'])}</span></td>"
+            f"<td>{format_date(row['started_at'])}</td></tr>"
+            for row in trials
+        )
         code_rows = []
         for row in codes:
             action = "disable" if row["enabled"] else "enable"
             code_rows.append(
-                f"<tr><td><strong>{html.escape(row['code'])}</strong></td><td>{row['days']} days</td>"
+                f"<tr><td><strong>{html.escape(row['code'])}</strong></td><td>{str(row['days']) + ' days' if row['days'] else 'No expiry'}</td>"
                 f"<td>{row['used_devices']} / {row['max_devices']}</td>"
                 f"<td class=\"{'ok' if row['enabled'] else 'bad'}\">{'Enabled' if row['enabled'] else 'Disabled'}</td>"
                 f"<td>{format_date(row['created_at'])}</td><td class=\"actions\">"
@@ -238,10 +301,16 @@ class Handler(BaseHTTPRequestHandler):
 </section><section class="card"><h2>Create Access Code</h2>
 <form class="form-grid" method="post" action="/admin/codes/create"><input type="hidden" name="csrf" value="{csrf}">
 <div><label>Custom Code, optional</label><input name="code" placeholder="ONIVEN-FRIEND-30D"></div>
-<div><label>Pro Duration</label><input name="days" type="number" min="1" value="30" required></div>
+<div><label>Days, 0 = no expiry</label><input name="days" type="number" min="0" value="30" required></div>
 <div><label>Device Limit</label><input name="devices" type="number" min="1" value="1" required></div><button type="submit">Create Code</button></form>
 </section><section class="card"><h2>Access Codes</h2><table><thead><tr><th>Code</th><th>Duration</th><th>Devices</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
 <tbody>{''.join(code_rows) or '<tr><td colspan="6" class="muted">No codes created.</td></tr>'}</tbody></table></section>
+<section class="card"><h2>Licensed Computers</h2><p class="muted">Freeing a device lets the code be used on another computer.
+A license already on the old computer keeps working until its end date, because licenses are checked offline.</p>
+<table><thead><tr><th>Code</th><th>Computer</th><th>Activated</th><th>Actions</th></tr></thead>
+<tbody>{license_rows or '<tr><td colspan="4" class="muted">No licenses.</td></tr>'}</tbody></table></section>
+<section class="card"><h2>Free Trials ({TRIAL_DAYS} days)</h2><table><thead><tr><th>Computer</th><th>Started</th></tr></thead>
+<tbody>{trial_rows or '<tr><td colspan="2" class="muted">No trials.</td></tr>'}</tbody></table></section>
 <section class="card"><h2>Registered Devices</h2><table><thead><tr><th>Device</th><th>Plan</th><th>Pro Until</th><th>Daily Clips</th><th>Codes</th><th>Last Seen</th><th>Actions</th></tr></thead>
 <tbody>{''.join(device_rows) or '<tr><td colspan="7" class="muted">No registered devices.</td></tr>'}</tbody></table></section>
 <section class="card"><h2>Recent Activations</h2><table><thead><tr><th>Code</th><th>Device</th><th>Activated</th></tr></thead>
@@ -266,6 +335,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_json(self) -> dict[str, object]:
         length = int(self.headers.get("Content-Length", "0"))
+        if not 0 <= length <= MAX_REQUEST_BYTES:
+            raise ValueError("The request is too large.")
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
     def do_GET(self) -> None:
@@ -303,6 +374,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.activate(payload)
             elif self.path == "/status":
                 result = self.status(payload)
+            elif self.path == "/trial":
+                result = self.trial(payload)
+            elif self.path == "/license":
+                result = self.license(payload)
             elif self.path == "/consume":
                 result = self.consume(payload)
             else:
@@ -337,8 +412,8 @@ class Handler(BaseHTTPRequestHandler):
             connection = connect()
             message = "Dashboard updated."
             if self.path == "/admin/codes/create":
-                code = form.get("code", "").strip().upper() or f"ONIFLOW-{secrets.token_hex(4).upper()}"
-                days = max(1, int(form.get("days", "30")))
+                code = form.get("code", "").strip().upper() or f"ONIFLOW-{secrets.token_hex(8).upper()}"
+                days = max(0, int(form.get("days", "30")))
                 devices = max(1, int(form.get("devices", "1")))
                 connection.execute(
                     "INSERT INTO codes(code, days, max_devices, created_at) VALUES (?, ?, ?, ?)",
@@ -353,8 +428,14 @@ class Handler(BaseHTTPRequestHandler):
                 message = f"Code {form['code']} updated."
             elif self.path == "/admin/codes/delete":
                 connection.execute("DELETE FROM activations WHERE code = ?", (form["code"],))
+                connection.execute("DELETE FROM licenses WHERE code = ?", (form["code"],))
                 connection.execute("DELETE FROM codes WHERE code = ?", (form["code"],))
                 message = f"Code {form['code']} deleted."
+            elif self.path == "/admin/licenses/release":
+                connection.execute(
+                    "DELETE FROM licenses WHERE code = ? AND device_id = ?", (form["code"], form["device_id"])
+                )
+                message = "The code can be used on another computer."
             elif self.path == "/admin/devices/revoke":
                 connection.execute("UPDATE devices SET pro_until = NULL WHERE device_id = ?", (form["device_id"],))
                 message = "Pro access revoked."
@@ -428,6 +509,59 @@ class Handler(BaseHTTPRequestHandler):
         result = {"token": token, **device_status(connection, device_id, token)}
         connection.close()
         return result
+
+    def trial(self, payload: dict[str, object]) -> dict[str, object]:
+        """One trial per computer. Asking again returns the same trial with the same end date."""
+        device_id, device_name = license_device(payload)
+        connection = connect()
+        try:
+            connection.execute(
+                "INSERT OR IGNORE INTO trials(device_id, device_name, started_at) VALUES (?, ?, ?)",
+                (device_id, device_name, now().isoformat()),
+            )
+            row = connection.execute("SELECT started_at FROM trials WHERE device_id = ?", (device_id,)).fetchone()
+            started = datetime.fromisoformat(row["started_at"])
+            if now() >= started + timedelta(days=TRIAL_DAYS):
+                raise ValueError("The free trial on this computer has ended.")
+            document = signed_license(device_id, "Oniflow Trial", started, TRIAL_DAYS)
+            connection.commit()  # Only a trial that was handed out counts.
+            return {"license": document}
+        finally:
+            connection.close()
+
+    def license(self, payload: dict[str, object]) -> dict[str, object]:
+        """Turn a license code into a license for this computer. The same computer can ask again,
+        for example after reinstalling Windows apps, without using another device or more time."""
+        device_id, device_name = license_device(payload)
+        code = str(payload["code"]).strip().upper()
+        connection = connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")  # Two computers must not take the last place together.
+            row = connection.execute("SELECT * FROM codes WHERE code = ? AND enabled = 1", (code,)).fetchone()
+            if not row:
+                raise ValueError("The license code is invalid or disabled.")
+            existing = connection.execute(
+                "SELECT activated_at FROM licenses WHERE code = ? AND device_id = ?", (code, device_id)
+            ).fetchone()
+            if existing:
+                started = datetime.fromisoformat(existing["activated_at"])
+            else:
+                used = connection.execute("SELECT COUNT(*) FROM licenses WHERE code = ?", (code,)).fetchone()[0]
+                if used >= int(row["max_devices"]):
+                    raise ValueError("This license code has reached its device limit.")
+                started = now()
+                connection.execute(
+                    "INSERT INTO licenses(code, device_id, device_name, activated_at) VALUES (?, ?, ?, ?)",
+                    (code, device_id, device_name, started.isoformat()),
+                )
+            days = int(row["days"])
+            if days and now() >= started + timedelta(days=days):
+                raise ValueError("This license code has expired.")
+            document = signed_license(device_id, device_name, started, days)
+            connection.commit()
+            return {"license": document}
+        finally:
+            connection.close()
 
     def status(self, payload: dict[str, object]) -> dict[str, object]:
         connection = connect()

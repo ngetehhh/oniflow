@@ -53,6 +53,20 @@ For local testing, set `server_url` in `activation_config.json` to:
 }
 ```
 
+## Trials and License Codes
+
+The server can hand out the same signed license files that `offline_license_admin.py` makes, without manual work:
+
+- `/trial`: one free trial per computer, 7 days. Set `ONIFLOW_TRIAL_DAYS` to change it.
+- `/license`: a license code becomes a license for that computer. Use 0 days for a code that never expires.
+
+It is off by default. To turn it on, the server needs `offline_license.py`, `offline_license_admin.py` and the private key
+(`private/offline-license-private.json`, or the path in `ONIFLOW_LICENSE_KEY`), and the application needs `server_url`
+in `activation_config.json`. The application only accepts an HTTPS address, or this computer for testing.
+
+Anyone who gets the private key can make unlimited licenses, so keep it only on a server you control, and keep a backup.
+Licenses are checked offline: disabling a code stops new activations, but a license already handed out works until its end date.
+
 ## Sharing With Friends
 
 Run the server on a computer or cloud host that remains online. Use HTTPS. Replace `server_url` with the public HTTPS address before building the application.

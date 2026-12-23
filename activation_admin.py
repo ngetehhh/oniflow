@@ -11,7 +11,7 @@ from activation_server import connect
 
 
 def create_code(days: int, devices: int, code: str | None) -> None:
-    value = (code or f"ONIFLOW-{secrets.token_hex(4).upper()}").strip().upper()
+    value = (code or f"ONIFLOW-{secrets.token_hex(8).upper()}").strip().upper()
     connection = connect()
     connection.execute(
         "INSERT INTO codes(code, days, max_devices, created_at) VALUES (?, ?, ?, ?)",
@@ -51,7 +51,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Manage Oniflow activation codes.")
     subparsers = parser.add_subparsers(dest="command", required=True)
     create = subparsers.add_parser("create")
-    create.add_argument("--days", type=int, default=30)
+    create.add_argument("--days", type=int, default=30, help="0 never expires (license codes)")
     create.add_argument("--devices", type=int, default=1)
     create.add_argument("--code")
     subparsers.add_parser("list")

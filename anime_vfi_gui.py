@@ -1432,6 +1432,18 @@ def pipeline_python() -> Path:
     return bundled_python if bundled_python.is_file() else Path(sys.executable)
 
 
+def license_time_left(payload: dict[str, object]) -> str:
+    """", 5 days left" for a license that ends, else nothing."""
+    try:
+        expiry = datetime.fromisoformat(str(payload.get("expires_at", "")).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    days = max(1, -(-int((expiry - datetime.now(timezone.utc)).total_seconds()) // 86400))
+    return f", {days} day{'s' if days > 1 else ''} left"
+
+
 def cut_preview_clip(source: Path, target: Path) -> None:
     """Copy PREVIEW_SECONDS from the middle of a video without quality loss."""
     info = probe_video(source)
@@ -1734,7 +1746,7 @@ class AnimeVfiPro:
         )
         if valid:
             licensed_to = str(payload.get("licensed_to", "Oniflow User"))
-            self._log(f"Offline license verified for {licensed_to}.")
+            self._log(f"Offline license verified for {licensed_to}{license_time_left(payload)}.")
             return
         self._log(f"Offline license required: {message}")
         self._open_offline_license_window(message)
@@ -1747,7 +1759,9 @@ class AnimeVfiPro:
         self.license_window = window
         window.title("Oniflow Offline License")
         self._apply_window_icon(window)
-        window.geometry("620x440")
+        # Trials and license codes appear once activation_config.json names a license server.
+        online = bool(self._activation_server_url())
+        window.geometry("620x560" if online else "620x440")
         window.resizable(False, False)
         window.configure(fg_color="#090d18")
         window.transient(self.root)
@@ -1757,11 +1771,15 @@ class AnimeVfiPro:
         card = ctk.CTkFrame(window, fg_color="#101728", corner_radius=14, border_width=1, border_color="#263552")
         card.pack(fill="both", expand=True, padx=22, pady=22)
         ctk.CTkLabel(
-            card, text="OFFLINE LICENSE REQUIRED", font=("Segoe UI", 20, "bold"), text_color="#f8fafc"
+            card, text="ACTIVATE ONIFLOW" if online else "OFFLINE LICENSE REQUIRED", font=("Segoe UI", 20, "bold"), text_color="#f8fafc"
         ).pack(anchor="w", padx=22, pady=(22, 4))
         ctk.CTkLabel(
             card,
-            text="Send this Device ID to the Oniflow owner. Import the license file created for this computer.",
+            text=(
+                "Start the free trial or enter your license code. You can also import a license file made for this computer."
+                if online else
+                "Send this Device ID to the Oniflow owner. Import the license file created for this computer."
+            ),
             font=("Segoe UI", 11),
             text_color="#94a3b8",
             justify="left",
@@ -1796,6 +1814,27 @@ class AnimeVfiPro:
             justify="left",
             wraplength=530,
         ).pack(anchor="w", padx=22, pady=(20, 12))
+        self.license_buttons = []
+        if online:
+            code = ctk.StringVar()
+            code_row = ctk.CTkFrame(card, fg_color="transparent")
+            code_row.pack(fill="x", padx=22, pady=(0, 12))
+            ctk.CTkEntry(
+                code_row, textvariable=code, height=38, fg_color="#162238", border_color="#263552", text_color="#e2e8f0"
+            ).pack(side="left", fill="x", expand=True)
+
+            def activate_code() -> None:
+                if code.get().strip():
+                    self._request_license("/license", {"code": code.get().strip()})
+
+            activate = ctk.CTkButton(code_row, text="Activate Code", width=130, height=38, command=activate_code)
+            activate.pack(side="left", padx=(8, 0))
+            trial = ctk.CTkButton(
+                card, text="Start Free Trial", height=38, fg_color="#273449", hover_color="#334155",
+                command=lambda: self._request_license("/trial", {}),
+            )
+            trial.pack(fill="x", padx=22, pady=(0, 12))
+            self.license_buttons = [activate, trial]
         actions = ctk.CTkFrame(card, fg_color="transparent")
         actions.pack(fill="x", padx=22, pady=(0, 20))
         ctk.CTkButton(
@@ -1819,19 +1858,48 @@ class AnimeVfiPro:
         )
         if not selected:
             return
-        valid, message, payload = verify_license(Path(selected), OFFLINE_PUBLIC_KEY_PATH, offline_device_id())
-        if not valid:
-            messagebox.showerror("Offline License", message, parent=window)
+        try:
+            document = Path(selected).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            messagebox.showerror("Offline License", f"The license file could not be read.\n\n{exc}", parent=window)
             return
+        self._install_license(document, window)
+
+    def _install_license(self, document: str, window: ctk.CTkToplevel) -> None:
+        """Check a license for this computer, save it and close the license window."""
         APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
         temporary = OFFLINE_LICENSE_PATH.with_suffix(".tmp")
-        shutil.copyfile(selected, temporary)
+        temporary.write_text(document, encoding="utf-8")
+        valid, message, payload = verify_license(temporary, OFFLINE_PUBLIC_KEY_PATH, offline_device_id())
+        if not valid:
+            temporary.unlink(missing_ok=True)
+            messagebox.showerror("Offline License", message, parent=window)
+            return
         temporary.replace(OFFLINE_LICENSE_PATH)
-        self._log(f"Offline license imported for {payload.get('licensed_to', 'Oniflow User')}.")
+        self._log(f"License activated for {payload.get('licensed_to', 'Oniflow User')}{license_time_left(payload)}.")
         messagebox.showinfo("Offline License", "License activated successfully.", parent=window)
         window.grab_release()
         window.destroy()
         self.license_window = None
+
+    def _request_license(self, endpoint: str, fields: dict[str, object]) -> None:
+        """Ask the license server for a trial or a license; the answer comes back as an event."""
+        for button in self.license_buttons:
+            button.configure(state="disabled")
+
+        def work() -> None:
+            try:
+                response = self._activation_request(endpoint, {
+                    "device_id": offline_device_id(),
+                    "device_name": os.environ.get("COMPUTERNAME", "Windows PC"),
+                    **fields,
+                })
+                self.events.put(("license", json.dumps(response["license"], indent=2)))
+            except (ValueError, OSError, KeyError) as exc:
+                message = "The license server gave an unexpected answer." if isinstance(exc, KeyError) else str(exc)
+                self.events.put(("license_error", message))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _apply_theme(self, widget: object) -> None:
         if widget is None or not widget.winfo_exists():
@@ -2852,7 +2920,9 @@ class AnimeVfiPro:
             return ""
         try:
             config = json.loads(ACTIVATION_CONFIG_PATH.read_text(encoding="utf-8"))
-            return str(config.get("server_url", "")).strip().rstrip("/")
+            url = str(config.get("server_url", "")).strip().rstrip("/")
+            local = urllib.parse.urlparse(url).hostname in {"127.0.0.1", "localhost"}
+            return url if url.startswith("https://") or local else ""
         except (OSError, json.JSONDecodeError):
             return ""
 
@@ -4177,6 +4247,15 @@ try {
                 self._log(str(payload))
             elif kind == "status":
                 self.status.set(str(payload))
+            elif kind in {"license", "license_error"}:
+                window = self.license_window
+                if window and window.winfo_exists():
+                    for button in self.license_buttons:
+                        button.configure(state="normal")
+                    if kind == "license":
+                        self._install_license(str(payload), window)
+                    else:
+                        messagebox.showerror("Oniflow License", str(payload), parent=window)
             elif kind == "device":
                 caps = payload
                 if isinstance(caps, dict):

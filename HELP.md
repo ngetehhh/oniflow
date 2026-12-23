@@ -9,6 +9,39 @@
 - 4K video: keep 4K Processing Mode set to Auto.
 - Low VRAM: use Fast quality and Memory Saver.
 
+## Presets
+
+- Smooth Edit: 60 fps, Quality, duplicates removed. For edits.
+- Slow Motion: 4x slower with 4x the frames, Quality, duplicates removed.
+- Low VRAM: RIFE, Fast, 2x. For cards with little memory.
+
+A preset only fills in Job Configuration. You can change anything afterwards.
+
+## Preview
+
+Preview 2s interpolates 2 seconds from the middle of the first video with the current settings and plays the result.
+Nothing is saved in your output folder.
+
+## Remove Duplicates
+
+Anime often repeats each drawing for 2 or 3 frames, so interpolated video can still stutter. Remove Duplicates moves
+evenly from one drawing to the next. The length and the audio timing stay the same.
+
+- Auto: the safe choice.
+- Strong: for longer repeats and noisy video. It can skip small movements.
+- If only the character stutters while the background keeps moving, those frames are not duplicates and stay as they are.
+
+## Upscale
+
+Enlarges the finished video 2x or 4x. It works on every new frame, so it adds a lot of time.
+The largest result is 8192 pixels a side.
+
+## Speed Ramps in After Effects
+
+Select a video layer with Time Remap or Stretch in the Oniflow panel. The result keeps your keyframes and easing.
+With Match comp, Oniflow picks enough frames for the slowest part of the ramp, up to 10x.
+Reversed layers (negative stretch) and precomps are rendered by After Effects first.
+
 ## Common Errors
 
 ### GPU VRAM is insufficient
