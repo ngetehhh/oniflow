@@ -35,6 +35,7 @@ from PIL import Image
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from anime_vfi import (
+    check_upscale,
     PipelineError, available_backends, backend_label, load_config, probe_video, remove_abandoned_temp,
 )
 from offline_license import device_id as offline_device_id, verify_license
@@ -1685,6 +1686,7 @@ class AnimeVfiPro:
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.process: subprocess.Popen[str] | None = None
         self.cancelled = False
+        self.previewing = False
         self.preview_result: Path | None = None
         self.started_at = 0.0
         self.paused = False
@@ -3374,6 +3376,11 @@ class AnimeVfiPro:
                     "Choose a frame rate higher than the source, or a multiplier such as 2x.",
                 )
                 return
+            try:
+                check_upscale(info, int(UPSCALE_FACTORS[self.upscale.get()]))
+            except PipelineError as exc:
+                messagebox.showerror("Upscale", f"{item.path.name}\n\n{exc}")
+                return
             if info.width >= 3840 or info.height >= 2160:
                 mode = str(self.settings["uhd_mode"])
                 self._log(f"4K input detected: {item.path.name} | 4K Processing Mode: {mode}")
@@ -3389,6 +3396,7 @@ class AnimeVfiPro:
         self.cancelled = False
         self.paused = False
         self.started_at = time.monotonic()
+        self.previewing = preview
         self.preview_result = None
         if not preview:
             for item in self.items:
@@ -3510,7 +3518,9 @@ class AnimeVfiPro:
                             self.events.put(("status", f"Processing {current_index + 1}/{total_files}: {queue_snapshot[current_index].path.name}"))
                             self.events.put(("render", None))
                             self.events.put(("render_status", None))
-                        self._report_upscale(clean)
+                        upscaled = self._report_upscale(clean)
+                        if upscaled is not None:
+                            self.events.put(("progress", (current_index + 0.5 + upscaled / 2) / total_files))
                         done_match = re.search(r"VFI_BATCH_DONE\s+(\d+)\s+\d+", clean)
                         if done_match:
                             failures += self._finish_batch_item(*batch_outputs[int(done_match.group(1)) - 1])
@@ -3518,6 +3528,8 @@ class AnimeVfiPro:
                         if match:
                             current, total = map(int, match.groups())
                             file_progress = min(current / max(total, 1), 1.0)
+                            if job_config["upscale"] != "1":
+                                file_progress /= 2  # the upscale is the other half
                             overall = (current_index + file_progress) / total_files
                             self.events.put(("progress", overall))
                     return_code = self.process.wait()
@@ -4158,6 +4170,7 @@ try {
             # Near-lossless HEVC intermediate measured at ~0.055 bytes/pixel per
             # frame; budget 0.12 to cover detailed footage and the final file.
             working_bytes = output_frames * info.width * info.height * 0.12
+            working_bytes *= 1 + (int(UPSCALE_FACTORS[self.upscale.get()]) ** 2 if self.upscale.get() != "Off" else 0)
             total_bytes += max(item.path.stat().st_size * multiplier, working_bytes)
         estimated_gb = total_bytes / 1024**3
         free_gb = shutil.disk_usage(self.output_dir.get()).free / 1024**3
@@ -4311,12 +4324,13 @@ try {
                 if not self.cancelled:
                     self.progress.set(1)
                     self.progress_text.set("100%")
-                    if self.preview_result:
-                        self.status.set("Preview ready")
-                        os.startfile(self.preview_result)
+                    if self.previewing:
+                        self.status.set("Preview ready" if self.preview_result else "Preview failed. See Process Log.")
+                        if self.preview_result:
+                            os.startfile(self.preview_result)
                     elif self.settings["open_output"]:
                         os.startfile(self.output_dir.get())
-                    if self.settings["notify_complete"] and not self.preview_result:
+                    if self.settings["notify_complete"] and not self.previewing:
                         messagebox.showinfo("Oniflow", f"Processing completed. {payload} failed.")
         self.root.after(100, self._poll_events)
 

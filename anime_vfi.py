@@ -787,7 +787,10 @@ def interpolate_gmfss(
         raise PipelineError(f"GMFSS tidak membuat output yang diharapkan: {silent_video}")
     check_engine_resolution(probe_video(silent_video), info)
     silent_video, info = upscale(silent_video, info, upscale_factor, command[0], cwd)
-    mux_final(silent_video, input_path, output_path, config, slow_motion_factor, info)
+    # In the temporary folder until complete: stopping the job must not leave a broken video.
+    partial = silent_video.with_name(f"final{output_path.suffix}")
+    mux_final(silent_video, input_path, partial, config, slow_motion_factor, info)
+    shutil.move(partial, output_path)
     if keep_temp:
         print(f"File sementara dipertahankan: {temp_dir}")
     if temp_owner:
@@ -826,6 +829,26 @@ def interpolate_gmfss_batch(
 ) -> None:
     if not jobs:
         return
+    if upscale_factor > 1:
+        # Clips are normally finished while the engine works on the next one. The upscaler needs
+        # the graphics card itself, and both at once can run out of memory, so go one by one.
+        failed: list[str] = []
+        for number, (input_path, output_path, target_fps) in enumerate(jobs, start=1):
+            print(f"VFI_BATCH_ITEM {number} {len(jobs)}", flush=True)
+            try:
+                interpolate_gmfss(
+                    input_path, output_path, target_fps, config, backend, mode, scale, scene_threshold,
+                    static_threshold, temp_root, keep_temp, slow_motion_factor, uhd_mode, throttle_ms,
+                    motion_profile, remove_duplicates, upscale_factor,
+                )
+            except (PipelineError, subprocess.CalledProcessError) as exc:
+                failed.append(f"{input_path.name}: {exc}")
+                print(f"VFI_NOTICE {failed[-1]}", flush=True)
+                continue
+            print(f"VFI_BATCH_DONE {number} {len(jobs)}", flush=True)
+        if failed:
+            raise PipelineError("; ".join(failed))
+        return
     profile_name = f"{backend}_{'anime' if mode == 'anime' else 'live_action'}"
     engine = config.get(profile_name) or config.get(backend, {})
     template = engine.get("command")
@@ -841,7 +864,6 @@ def interpolate_gmfss_batch(
         first_values: dict[str, str] | None = None
         for index, (input_path, output_path, target_fps) in enumerate(jobs, start=1):
             info = probe_video(input_path)
-            check_upscale(info, upscale_factor)
             multiplier = engine_multiplier(info.fps, target_fps)
             resolved_scale = resolve_motion_scale(
                 info.width, info.height, scale, uhd_mode, multiplier, motion_profile
@@ -896,12 +918,10 @@ def interpolate_gmfss_batch(
             check_engine_resolution(probe_video(silent_video), info)
             # Under a temporary name until complete: stopping the job must not leave a broken video.
             partial = silent_video.with_name(f"final{output_path.suffix}")
-            picture, output_info = upscale(silent_video, info, upscale_factor, command[0], cwd)
-            mux_final(picture, input_path, partial, config, slow_motion_factor, output_info)
+            mux_final(silent_video, input_path, partial, config, slow_motion_factor, info)
             shutil.move(partial, output_path)
             if not keep_temp:
                 silent_video.unlink(missing_ok=True)
-                picture.unlink(missing_ok=True)
             print(f"VFI_BATCH_DONE {index + 1} {len(prepared)}", flush=True)
 
         # Each clip is saved as soon as the engine moves on to the next one, while it works on

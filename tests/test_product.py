@@ -872,6 +872,22 @@ class UpscaleTests(unittest.TestCase):
         self.assertEqual((info.width, info.height, info.fps), (3840, 2160, 24.0))
         self.assertIn(str(video), run.call_args.args[0])
 
+    def test_queue_with_upscale_goes_one_by_one_and_survives_a_bad_clip(self):
+        jobs = [(Path(f"{name}.mp4"), Path(f"{name}-out.mp4"), 48.0) for name in "abc"]
+        done = []
+
+        def one(source, output, *_options):
+            if source.name == "b.mp4":
+                raise anime_vfi.PipelineError("broken")
+            done.append(source.name)
+
+        options = (jobs, {}, "gmfss", "anime", 1.0, None, None, None, False, 1, "auto", 0, "standard", "auto", 2)
+        with patch.object(anime_vfi, "interpolate_gmfss", side_effect=one) as single:
+            with self.assertRaisesRegex(anime_vfi.PipelineError, "b.mp4: broken"):
+                anime_vfi.interpolate_gmfss_batch(*options)
+        self.assertEqual(done, ["a.mp4", "c.mp4"])
+        self.assertEqual(single.call_args.args[-2:], ("auto", 2))
+
     def test_too_large_result_is_refused_before_the_work_starts(self):
         anime_vfi.check_upscale(self.INFO, 4)
         with self.assertRaises(anime_vfi.PipelineError):

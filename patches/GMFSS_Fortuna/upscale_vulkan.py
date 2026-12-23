@@ -18,7 +18,7 @@ from engine_video import EngineError, open_video_writer, run_image_program, skvi
 FOLDER = Path(__file__).resolve().parent / "upscale-vulkan"
 PROGRAM = FOLDER / "realesrgan-ncnn-vulkan.exe"
 MODEL = "realesr-animevideov3"
-CHUNK_BYTES = 600_000_000  # enlarged frames per run, uncompressed
+CHUNK_BYTES = 3_000_000_000  # enlarged frames per run, uncompressed; they wait on disk, not in memory
 # (tile size, load:process:save threads), lighter on graphics memory each time; 0 picks a size.
 MEMORY_LEVELS = (("0", "4:2:8"), ("200", "1:1:2"), ("100", "1:1:2"))
 IMAGE_THREADS = 8
