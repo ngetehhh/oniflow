@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable
@@ -373,7 +373,7 @@ def validate_engine_command(command: list[str], cwd: Path | None) -> None:
     executable = Path(command[0]).resolve()
     script = Path(command[1])
     resolved_script = ((cwd or project_root) / script).resolve() if not script.is_absolute() else script.resolve()
-    allowed_scripts = {(allowed_cwd / name).resolve() for name in ("inference_video.py", "rife_vulkan.py")}
+    allowed_scripts = {(allowed_cwd / name).resolve() for name in ("inference_video.py", "rife_vulkan.py", "upscale_vulkan.py")}
     if executable not in allowed_python or resolved_script not in allowed_scripts or cwd != allowed_cwd:
         raise PipelineError("Unsafe GMFSS engine command was blocked.")
 
@@ -656,6 +656,33 @@ def make_job_temp(temp_root: Path | None, keep: bool) -> tuple[Path, tempfile.Te
     return Path(owner.name), owner
 
 
+MAX_VIDEO_SIDE = 8192  # the longest side HEVC and AV1 graphics card encoders take
+
+
+def check_upscale(info: VideoInfo, factor: int) -> None:
+    width, height = video_size(info)
+    if factor > 1 and max(width, height) * factor > MAX_VIDEO_SIDE:
+        raise PipelineError(
+            f"Upscale {factor}x would make {width * factor}x{height * factor}; "
+            f"the limit is {MAX_VIDEO_SIDE} pixels a side. Use a lower Upscale."
+        )
+
+
+def upscale(silent_video: Path, info: VideoInfo, factor: int, engine_python: str, cwd: Path) -> tuple[Path, VideoInfo]:
+    """The interpolated video enlarged, and the source's info with the new size for the final file."""
+    if factor <= 1:
+        return silent_video, info
+    print("VFI_STAGE upscale", flush=True)
+    enlarged = silent_video.with_name(f"upscaled{silent_video.suffix}")
+    command = [engine_python, "upscale_vulkan.py"]
+    validate_engine_command(command, cwd)
+    run_command([*command, "--video", str(silent_video), "--output", str(enlarged), "--factor", str(factor)], cwd=cwd)
+    width, height = video_size(info)
+    info = replace(info, width=width * factor, height=height * factor)
+    check_engine_resolution(probe_video(enlarged), info)
+    return enlarged, info
+
+
 def interpolate_gmfss(
     input_path: Path,
     output_path: Path,
@@ -673,6 +700,7 @@ def interpolate_gmfss(
     throttle_ms: int,
     motion_profile: str,
     remove_duplicates: str = "off",
+    upscale_factor: int = 1,
 ) -> None:
     profile_name = f"{backend}_{'anime' if mode == 'anime' else 'live_action'}"
     engine = config.get(profile_name) or config.get(backend, {})
@@ -681,8 +709,9 @@ def interpolate_gmfss(
         raise PipelineError(
             f"Isi {profile_name}.command di config.json dengan perintah implementasi {backend_label(backend)} Anda."
         )
-    temp_dir, temp_owner = make_job_temp(temp_root, keep_temp)
     info = probe_video(input_path)
+    check_upscale(info, upscale_factor)
+    temp_dir, temp_owner = make_job_temp(temp_root, keep_temp)
     multiplier = engine_multiplier(info.fps, target_fps)
     requested_scale = scale
     scale = resolve_motion_scale(info.width, info.height, requested_scale, uhd_mode, multiplier, motion_profile)
@@ -757,6 +786,7 @@ def interpolate_gmfss(
     if not silent_video.exists():
         raise PipelineError(f"GMFSS tidak membuat output yang diharapkan: {silent_video}")
     check_engine_resolution(probe_video(silent_video), info)
+    silent_video, info = upscale(silent_video, info, upscale_factor, command[0], cwd)
     mux_final(silent_video, input_path, output_path, config, slow_motion_factor, info)
     if keep_temp:
         print(f"File sementara dipertahankan: {temp_dir}")
@@ -792,6 +822,7 @@ def interpolate_gmfss_batch(
     throttle_ms: int,
     motion_profile: str,
     remove_duplicates: str = "off",
+    upscale_factor: int = 1,
 ) -> None:
     if not jobs:
         return
@@ -810,6 +841,7 @@ def interpolate_gmfss_batch(
         first_values: dict[str, str] | None = None
         for index, (input_path, output_path, target_fps) in enumerate(jobs, start=1):
             info = probe_video(input_path)
+            check_upscale(info, upscale_factor)
             multiplier = engine_multiplier(info.fps, target_fps)
             resolved_scale = resolve_motion_scale(
                 info.width, info.height, scale, uhd_mode, multiplier, motion_profile
@@ -864,10 +896,12 @@ def interpolate_gmfss_batch(
             check_engine_resolution(probe_video(silent_video), info)
             # Under a temporary name until complete: stopping the job must not leave a broken video.
             partial = silent_video.with_name(f"final{output_path.suffix}")
-            mux_final(silent_video, input_path, partial, config, slow_motion_factor, info)
+            picture, output_info = upscale(silent_video, info, upscale_factor, command[0], cwd)
+            mux_final(picture, input_path, partial, config, slow_motion_factor, output_info)
             shutil.move(partial, output_path)
             if not keep_temp:
                 silent_video.unlink(missing_ok=True)
+                picture.unlink(missing_ok=True)
             print(f"VFI_BATCH_DONE {index + 1} {len(prepared)}", flush=True)
 
         # Each clip is saved as soon as the engine moves on to the next one, while it works on
@@ -946,6 +980,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--static-threshold", type=float)
     run_parser.add_argument("--remove-duplicates", choices=["off", "auto", "strong"], default="off",
                             help="Ganti frame yang berulang dengan gerakan antar gambar.")
+    run_parser.add_argument("--upscale", type=int, choices=[1, 2, 4], default=1, help="Perbesar resolusi hasil.")
     run_parser.add_argument("--temp-dir", type=Path)
     run_parser.add_argument("--throttle-ms", type=int, choices=range(0, 101), default=0)
     run_parser.add_argument("--config", type=Path, default=Path("config.json"))
@@ -983,6 +1018,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch_parser.add_argument("--static-threshold", type=float)
     batch_parser.add_argument("--remove-duplicates", choices=["off", "auto", "strong"], default="off",
                               help="Ganti frame yang berulang dengan gerakan antar gambar.")
+    batch_parser.add_argument("--upscale", type=int, choices=[1, 2, 4], default=1, help="Perbesar resolusi hasil.")
     batch_parser.add_argument("--temp-dir", type=Path)
     batch_parser.add_argument("--throttle-ms", type=int, choices=range(0, 101), default=0)
     batch_parser.add_argument("--config", type=Path, default=Path("config.json"))
@@ -1052,6 +1088,7 @@ def main() -> int:
                     args.throttle_ms,
                     args.motion_profile,
                     args.remove_duplicates,
+                    args.upscale,
                 )
         elif args.command == "batch":
             root = Path(__file__).resolve().parent
@@ -1099,6 +1136,7 @@ def main() -> int:
                     args.throttle_ms,
                     args.motion_profile,
                     args.remove_duplicates,
+                    args.upscale,
                 )
         return 0
     except (PipelineError, subprocess.CalledProcessError) as exc:

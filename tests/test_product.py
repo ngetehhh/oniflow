@@ -228,7 +228,7 @@ class ProductTests(unittest.TestCase):
         self.assertIn("protect_interpolated_object", inference)
         self.assertIn("protect_interpolated_object", override)
         self.assertIn('"patches\\GMFSS_Fortuna"', setup)
-        for name in ("inference_video.py", "engine_video.py", "rife_vulkan.py", "model/softsplat.py",
+        for name in ("inference_video.py", "engine_video.py", "rife_vulkan.py", "upscale_vulkan.py", "model/softsplat.py",
                      "model/softsplat_select.py", "model/RIFE_infer.py", "model/GMFSS_infer_u.py",
                      "model/gmflow/gmflow.py", "model/gmflow/matching.py", "model/gmflow/transformer.py",
                      "model/gmflow/utils.py"):
@@ -270,7 +270,7 @@ class ProductTests(unittest.TestCase):
         import ast
 
         backend = ROOT / "work" / "GMFSS_Fortuna"
-        for name in ("rife_vulkan.py", "engine_video.py"):
+        for name in ("rife_vulkan.py", "upscale_vulkan.py", "engine_video.py"):
             for node in ast.walk(ast.parse((backend / name).read_text(encoding="utf-8"))):
                 names = [item.name for item in node.names] if isinstance(node, ast.Import) else (
                     [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
@@ -855,6 +855,27 @@ class DuplicateFrameTests(unittest.TestCase):
         second = first.copy()
         second[500:530, 900:960] = 40  # a mouth that opens
         self.assertEqual(len(list(self.engine.drawings(iter([first, second, second]), "auto"))), 3)
+
+
+class UpscaleTests(unittest.TestCase):
+    INFO = anime_vfi.VideoInfo(1921, 1080, 24.0, 1.0, 24, "h264", "yuv420p", False, False)
+
+    def test_off_changes_nothing(self):
+        video = Path("silent.mp4")
+        self.assertEqual(anime_vfi.upscale(video, self.INFO, 1, "python", ROOT), (video, self.INFO))
+
+    def test_upscale_reports_the_new_size(self):
+        cwd = (ROOT / "work" / "GMFSS_Fortuna").resolve()
+        with patch.object(anime_vfi, "run_command") as run, patch.object(anime_vfi, "probe_video") as probe:
+            probe.return_value = anime_vfi.replace(self.INFO, width=3840, height=2160)
+            video, info = anime_vfi.upscale(Path("silent.mp4"), self.INFO, 2, sys.executable, cwd)
+        self.assertEqual((info.width, info.height, info.fps), (3840, 2160, 24.0))
+        self.assertIn(str(video), run.call_args.args[0])
+
+    def test_too_large_result_is_refused_before_the_work_starts(self):
+        anime_vfi.check_upscale(self.INFO, 4)
+        with self.assertRaises(anime_vfi.PipelineError):
+            anime_vfi.check_upscale(anime_vfi.replace(self.INFO, width=3840, height=2160), 4)
 
 
 class PresetTests(unittest.TestCase):

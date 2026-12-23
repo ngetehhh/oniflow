@@ -8,9 +8,7 @@ import argparse
 import copy
 import json
 import math
-import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -21,7 +19,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from engine_video import color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, skvideo
+from engine_video import (
+    EngineError, color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, run_image_program, skvideo,
+)
 
 FOLDER = Path(__file__).resolve().parent / "rife-vulkan"
 PROGRAM = FOLDER / "rife-ncnn-vulkan.exe"
@@ -32,7 +32,6 @@ CHUNK_BYTES = 600_000_000  # source frames held in memory at once
 # (load:process:save threads, half-resolution motion), lighter on graphics memory each time.
 MEMORY_LEVELS = (("4:2:8", False), ("1:1:2", False), ("1:1:2", True))
 IMAGE_THREADS = 8  # PNG coding takes longer than the graphics card does
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 parser = argparse.ArgumentParser(description="RIFE 4.6 frame interpolation on Vulkan")
 parser.add_argument("--video")
@@ -48,11 +47,6 @@ parser.add_argument("--throttle-ms", dest="throttle_ms", type=int, default=0)
 parser.add_argument("--gpu", default="auto", help="Vulkan device number; auto prefers a graphics card")
 
 memory_level = 0
-gpus_shown = False
-
-
-class EngineError(RuntimeError):
-    pass
 
 
 def frame_difference(first, second):
@@ -89,32 +83,12 @@ def time_grid(step):
 
 def run_program(source, target, count, expected, args, on_image):
     """One run over a folder; raises MemoryError when the graphics card ran out of memory."""
-    global gpus_shown
     threads, half_motion = MEMORY_LEVELS[memory_level]
     command = [str(PROGRAM), "-v", "-i", str(source), "-o", str(target), "-n", str(expected), "-m", str(MODEL),
                "-g", args.gpu, "-j", threads, "-f", "%08d.png"]
     if half_motion or args.scale <= 0.5:
         command.append("-u")
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                               encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
-    messages, gpus, out_of_memory = [], [], False
-    for line in process.stdout:
-        line = line.strip()
-        name = re.match(r"\[\d+ (.+?)\]", line)
-        if line.endswith(" done"):
-            on_image()
-        elif name:
-            if name[1] not in gpus:
-                gpus.append(name[1])
-        elif line:
-            messages.append(line)
-            out_of_memory = out_of_memory or line.startswith(("vkAllocateMemory", "vkCreateBuffer", "vkQueueSubmit"))
-    code = process.wait()
-    if gpus and not gpus_shown:
-        gpus_shown = True
-        print(f"VFI_NOTICE Vulkan graphics: {', '.join(gpus)}", flush=True)
-    if out_of_memory:
-        raise MemoryError
+    code, messages = run_image_program(command, on_image)
     if code or len(list(target.glob("*.png"))) < expected:
         raise EngineError(f"RIFE Vulkan stopped (exit {code}). {' | '.join(messages[-3:]) or 'It gave no reason.'} "
                           "Update your graphics driver; the card must support Vulkan.")

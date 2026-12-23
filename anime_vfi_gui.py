@@ -90,6 +90,7 @@ DEFAULT_SETTINGS = {
     "default_output_format": "MP4",
     "default_slow_motion": "Off",
     "default_duplicate_frames": "Off",
+    "default_upscale": "Off",
     "ae_extension_enabled": False,
     "theme_color": "#080c17",
     "bg_mode": "color",  # color | image | video
@@ -422,6 +423,8 @@ def frame_rate_arguments(choice: str) -> list[str]:
 UHD_MODES = {"Auto (Recommended)": "auto", "Full Resolution": "full", "Memory Saver": "memory"}
 GPU_THROTTLE_MS = {"100%": 0, "80%": 5, "60%": 15, "40%": 30}
 DUPLICATE_FRAME_MODES = {"Off": "off", "Auto": "auto", "Strong": "strong"}
+UPSCALE_FACTORS = {"Off": "1", "2x": "2", "4x": "4"}
+UPSCALE_RE = re.compile(r"VFI_UPSCALE\s+(\d+)\s+(\d+)")
 PREVIEW_SECONDS = 2.0
 # One-click job settings; "model" lists model families, best first.
 PRESETS = {
@@ -1691,6 +1694,7 @@ class AnimeVfiPro:
         self.quality = ctk.StringVar(value=str(self.settings["default_interpolation_quality"]))
         self.slow_motion = ctk.StringVar(value=str(self.settings["default_slow_motion"]))
         self.duplicate_frames = ctk.StringVar(value=str(self.settings["default_duplicate_frames"]))
+        self.upscale = ctk.StringVar(value=str(self.settings["default_upscale"]))
         self.output_format = ctk.StringVar(value=str(self.settings["default_output_format"]))
         self.status = ctk.StringVar(value="Ready for video")
         self.gpu = ctk.StringVar(value="Detecting GPU...")
@@ -2209,7 +2213,8 @@ class AnimeVfiPro:
         output_grid.pack(fill="x", padx=8, pady=(0, 5))
         output_grid.grid_columnconfigure(0, weight=1, uniform="output_fields")
         output_grid.grid_columnconfigure(1, weight=1, uniform="output_fields")
-        output_grid.grid_columnconfigure(2, weight=3, uniform="output_fields")
+        output_grid.grid_columnconfigure(2, weight=1, uniform="output_fields")
+        output_grid.grid_columnconfigure(3, weight=3, uniform="output_fields")
 
         format_field = ctk.CTkFrame(output_grid, fg_color="transparent")
         format_field.grid(row=0, column=0, sticky="ew")
@@ -2225,8 +2230,12 @@ class AnimeVfiPro:
             compact=True,
         )
 
+        upscale_field = ctk.CTkFrame(output_grid, fg_color="transparent")
+        upscale_field.grid(row=0, column=2, sticky="ew")
+        self._field(upscale_field, "Upscale", variable=self.upscale, options=list(UPSCALE_FACTORS), compact=True)
+
         directory_field = ctk.CTkFrame(output_grid, fg_color="transparent")
-        directory_field.grid(row=0, column=2, sticky="ew")
+        directory_field.grid(row=0, column=3, sticky="ew")
         ctk.CTkLabel(directory_field, text="OUTPUT DIRECTORY", font=("Segoe UI", 11, "bold"), text_color="#64748b").pack(
             anchor="w", padx=8, pady=(4, 2)
         )
@@ -2368,6 +2377,7 @@ class AnimeVfiPro:
         )
         option("Job Defaults", "default_output_format", "Default Output Format", OUTPUT_FORMATS)
         option("Job Defaults", "default_duplicate_frames", "Default Remove Duplicates", list(DUPLICATE_FRAME_MODES))
+        option("Job Defaults", "default_upscale", "Default Upscale", list(UPSCALE_FACTORS))
         option(
             "Job Defaults",
             "default_slow_motion",
@@ -2399,6 +2409,13 @@ class AnimeVfiPro:
             "Output Format selects the file container. Video Codec controls compatibility and compression. "
             "Encoding Quality controls output detail and file size. It does not change AI interpolation accuracy. "
             "MOV exports ProRes 422 HQ for editing workflows. MOV with Alpha exports ProRes 4444 for compositing workflows.",
+        )
+        guide(
+            "Video Output",
+            "Upscale",
+            "Enlarges the finished video 2x or 4x with an AI model made for anime (Real-ESRGAN). "
+            "It works on every new frame, so it adds a lot of time, most of all with high multipliers. "
+            "1920x1080 becomes 3840x2160 with 2x. The largest result is 8192 pixels a side.",
         )
         guide(
             "Video Output",
@@ -2808,6 +2825,7 @@ class AnimeVfiPro:
         self.output_format.set(str(self.settings["default_output_format"]))
         self.slow_motion.set(str(self.settings["default_slow_motion"]))
         self.duplicate_frames.set(str(self.settings["default_duplicate_frames"]))
+        self.upscale.set(str(self.settings["default_upscale"]))
 
     @staticmethod
     def _load_settings() -> dict[str, object]:
@@ -3320,6 +3338,7 @@ class AnimeVfiPro:
             ),
             "scale": QUALITY_SCALES[self.quality.get()],
             "remove_duplicates": DUPLICATE_FRAME_MODES[self.duplicate_frames.get()],
+            "upscale": UPSCALE_FACTORS[self.upscale.get()],
             "runtime_config": runtime_config,
         }
         if preview:
@@ -3391,6 +3410,7 @@ class AnimeVfiPro:
                         "--mode", mode, *frame_rate_arguments(frame_rate),
                         "--scale", str(job_config["scale"]),
                         "--remove-duplicates", str(job_config["remove_duplicates"]),
+                        "--upscale", str(job_config["upscale"]),
                         "--config", str(runtime_config),
                         *engine_setting_arguments(self.settings),
                     ]
@@ -3420,6 +3440,7 @@ class AnimeVfiPro:
                             self.events.put(("status", f"Processing {current_index + 1}/{total_files}: {queue_snapshot[current_index].path.name}"))
                             self.events.put(("render", None))
                             self.events.put(("render_status", None))
+                        self._report_upscale(clean)
                         done_match = re.search(r"VFI_BATCH_DONE\s+(\d+)\s+\d+", clean)
                         if done_match:
                             failures += self._finish_batch_item(*batch_outputs[int(done_match.group(1)) - 1])
@@ -3473,6 +3494,7 @@ class AnimeVfiPro:
                     "--mode", mode, *frame_rate_arguments(frame_rate),
                     "--scale", str(job_config["scale"]),
                     "--remove-duplicates", str(job_config["remove_duplicates"]),
+                    "--upscale", str(job_config["upscale"]),
                     "--config", str(runtime_config),
                     *engine_setting_arguments(self.settings),
                 ]
@@ -3496,8 +3518,13 @@ class AnimeVfiPro:
                     if match:
                         current, total = map(int, match.groups())
                         file_progress = min(current / max(total, 1), 1.0)
+                        if job_config["upscale"] != "1":
+                            file_progress /= 2  # the upscale is the other half
                         overall = (index + file_progress) / total_files
                         self.events.put(("progress", overall))
+                    upscaled = self._report_upscale(clean)
+                    if upscaled is not None:
+                        self.events.put(("progress", (index + 0.5 + upscaled / 2) / total_files))
                 return_code = self.process.wait()
                 self.process = None
                 if self.cancelled:
@@ -3538,6 +3565,15 @@ class AnimeVfiPro:
                 temp_dir = str(self.settings["temp_dir"])
                 remove_abandoned_temp(Path(temp_dir) if temp_dir else None)
             self.events.put(("done", failures))
+
+    def _report_upscale(self, line: str) -> float | None:
+        """Show an upscale progress line in the status bar; returns the finished share."""
+        match = UPSCALE_RE.search(line)
+        if not match:
+            return None
+        share = min(int(match[1]) / max(int(match[2]), 1), 1.0)
+        self.events.put(("status", f"Upscaling {share * 100:.0f}%"))
+        return share
 
     def _finish_batch_item(self, item: QueueItem, output: Path) -> int:
         """Report a clip the batch has saved; returns 1 when its file turns out to be unreadable."""

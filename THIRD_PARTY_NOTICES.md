@@ -7,6 +7,9 @@ Oniflow uses third-party components. This document is not a final license audit.
 | GMFSS_Fortuna | MIT |
 | Practical-RIFE (hzwer) code and RIFE 4.25 / 4.6 model weights | MIT (the README states the trained models use the same license) |
 | rife-ncnn-vulkan (nihui), with ncnn and the RIFE 4.6 model | MIT (ncnn: BSD-3-Clause) |
+| realesrgan-ncnn-vulkan (xinntao, nihui), with ncnn | MIT (ncnn: BSD-3-Clause) |
+| realesr-animevideov3 model weights (Real-ESRGAN) | The project is BSD-3-Clause; its author has not confirmed that this covers the weights |
+| softmax-splatting (Simon Niklaus), modified, used by GMFSS | Academic purposes only; commercial license requested from Portland State University on 2026-12-23. The related patent is US12288346B2 |
 | PyTorch | BSD-3-Clause |
 | TorchVision | BSD |
 | OpenCV Python | Apache-2.0 |
@@ -15,7 +18,7 @@ Oniflow uses third-party components. This document is not a final license audit.
 | scikit-video | BSD |
 | NumPy | BSD-3-Clause |
 
-Written permission for distributing GMFSS model weights must be confirmed before Oniflow is sold. The current FFmpeg build enables GPL components. Distribution must comply with all applicable obligations.
+The GMFSS_Fortuna author confirmed on 2026-06-14 that the MIT License covers its code and model weights, commercial use included (https://github.com/98mxr/GMFSS_Fortuna/issues/14). Oniflow must not be sold with GMFSS until the softmax-splatting license is settled. The current FFmpeg build enables GPL components. Distribution must comply with all applicable obligations.
 
 Complete a separate audit for tkinterdnd2, codecs, model weights, icons, fonts, and visual assets before commercial release.
 

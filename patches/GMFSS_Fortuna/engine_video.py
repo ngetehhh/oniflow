@@ -3,6 +3,7 @@
 Kept free of PyTorch: PCs that only run RIFE Vulkan do not have it installed.
 """
 import os
+import re
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -112,6 +113,41 @@ def open_video_writer(path, fps, width, height, fourcc):
         print("VFI_NOTICE ffmpeg intermediate encoder unavailable; using OpenCV mp4v", flush=True)
         return cv2.VideoWriter(path, fourcc, fps, (width, height))
     return PipeVideoWriter(path, fps, width, height, encoder)
+
+
+class EngineError(RuntimeError):
+    """A failure the engine can explain to the user."""
+
+
+_gpus_shown = False
+
+
+def run_image_program(command, on_image):
+    """Run a ncnn-vulkan program (RIFE, Real-ESRGAN) on a folder of images: (exit code, messages).
+    Raises MemoryError when the graphics card ran out of memory."""
+    global _gpus_shown
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               encoding="utf-8", errors="replace",
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    messages, gpus, out_of_memory = [], [], False
+    for line in process.stdout:
+        line = line.strip()
+        name = re.match(r"\[\d+ (.+?)\]", line)
+        if line.endswith(" done"):
+            on_image()
+        elif name:
+            if name[1] not in gpus:
+                gpus.append(name[1])
+        elif line and not re.fullmatch(r"[\d.,]+%", line):
+            messages.append(line)
+            out_of_memory = out_of_memory or line.startswith(("vkAllocateMemory", "vkCreateBuffer", "vkQueueSubmit"))
+    code = process.wait()
+    if gpus and not _gpus_shown:
+        _gpus_shown = True
+        print(f"VFI_NOTICE Vulkan graphics: {', '.join(gpus)}", flush=True)
+    if out_of_memory:
+        raise MemoryError
+    return code, messages
 
 
 # A cut also changes the colours on screen; fast motion in the same shot mostly does not.
