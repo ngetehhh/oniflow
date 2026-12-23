@@ -2074,7 +2074,8 @@ class AnimeVfiPro:
         body = ctk.CTkFrame(shell, fg_color="#090d18", corner_radius=0)
         body.grid(row=1, column=0, sticky="nsew", padx=20, pady=14)
         self.body = body
-        body.grid_columnconfigure(0, weight=1)
+        # Room for PROCESS LOG and its button; Tk takes minsize in screen pixels.
+        body.grid_columnconfigure(0, weight=1, minsize=round(214 * ctk.ScalingTracker.get_widget_scaling(body)))
         body.grid_columnconfigure(1, weight=4)
         body.grid_rowconfigure(1, weight=3, minsize=220 if self.compact_layout else 270)
         body.grid_rowconfigure(2, weight=1, minsize=95 if self.compact_layout else 105)
@@ -4281,7 +4282,7 @@ try {
                     if not supported:
                         messagebox.showerror("Unsupported GPU", "No supported NVIDIA NVENC encoder was detected.")
             elif kind == "gpu":
-                self.gpu.set(str(payload))
+                self.gpu.set(str(payload).replace("NVIDIA GeForce ", ""))  # the full name pushed Settings aside
                 self.root.after(2000, self._start_gpu_update)
             elif kind == "render":
                 self._render_queue()
