@@ -231,7 +231,7 @@ class ProductTests(unittest.TestCase):
         for name in ("inference_video.py", "engine_video.py", "rife_vulkan.py", "upscale_vulkan.py", "model/softsplat.py",
                      "model/softsplat_select.py", "model/RIFE_infer.py", "model/GMFSS_infer_u.py",
                      "model/gmflow/gmflow.py", "model/gmflow/matching.py", "model/gmflow/transformer.py",
-                     "model/gmflow/utils.py"):
+                     "model/gmflow/utils.py", "model/tensorrt_fusion.py"):
             tracked = ROOT / "patches" / "GMFSS_Fortuna" / name
             self.assertEqual(tracked.read_bytes(), (backend / name).read_bytes(), name)
         self.assertIn("weights_only=True", union)
@@ -954,6 +954,82 @@ class PanelJobTests(unittest.TestCase):
         del job["duplicate_frames"]  # a panel from an older version
         command = anime_vfi_gui.ae_job_command(job, dict(anime_vfi_gui.DEFAULT_SETTINGS), Path("config.json"))
         self.assertEqual(command[command.index("--remove-duplicates") + 1], "off")
+
+
+class TensorrtTests(unittest.TestCase):
+    CONTENT = os.urandom(300_000) + bytes(2_000_000)
+
+    def package(self, **changes):
+        """A package on a local server that drops the first connection half way."""
+        import http.server
+        import threading
+        import zlib
+
+        packer = zlib.compressobj(wbits=-15)
+        packed = packer.compress(self.CONTENT) + packer.flush()
+        body, dropped = b"other file" + packed + b"the end", []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                first, last = map(int, self.headers["Range"].removeprefix("bytes=").split("-"))
+                part = body[first:last + 1]
+                self.send_response(206)
+                self.send_header("Content-Length", str(len(part)))
+                self.end_headers()
+                if not dropped:
+                    dropped.append(first)
+                    part = part[:len(part) // 2]
+                self.wfile.write(part)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        file = anime_vfi_gui.TensorrtFile("a.dll", f"http://127.0.0.1:{server.server_port}/p.whl", 10, len(packed),
+                                          len(self.CONTENT), hashlib.sha256(self.CONTENT).hexdigest())
+        return file._replace(**changes)
+
+    def download(self, file, folder, cancel=False):
+        import threading
+
+        cancelled, seen = threading.Event(), []
+        if cancel:
+            cancelled.set()
+        anime_vfi_gui.download_tensorrt([file], Path(folder), lambda done, total: seen.append((done, total)), cancelled)
+        return seen
+
+    def test_download_survives_a_dropped_connection(self):
+        file = self.package()
+        with tempfile.TemporaryDirectory() as folder:
+            seen = self.download(file, folder)
+            self.assertEqual((Path(folder) / "a.dll").read_bytes(), self.CONTENT)
+            self.assertEqual(seen[-1], (file.packed, file.packed))
+            self.assertEqual(self.download(file, folder), [])  # already there
+
+    def test_damaged_or_cancelled_download_leaves_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "damaged"):
+                self.download(self.package(sha256="0" * 64), folder)
+            with self.assertRaises(anime_vfi_gui.TensorrtCancelled):
+                self.download(self.package(), folder, cancel=True)
+            self.assertEqual(os.listdir(folder), [])
+
+    def test_support_follows_the_card(self):
+        for capability, name in (("7.5", "sm75"), ("8.6", "sm86"), ("8.9", "sm89"), ("12.0", "sm120")):
+            self.assertIn(name, anime_vfi_gui.tensorrt_files(capability)[-1].name)
+        for capability in ("", "6.1", "7.0"):
+            self.assertEqual(anime_vfi_gui.tensorrt_files(capability), [])
+
+    def test_engine_gets_tensorrt_only_when_on_and_complete(self):
+        settings = dict(anime_vfi_gui.DEFAULT_SETTINGS)
+        self.assertFalse(settings["tensorrt"])
+        for on, ready in ((False, True), (True, False), (True, True)):
+            with patch.object(anime_vfi_gui, "load_settings", return_value={**settings, "tensorrt": on}), \
+                    patch.object(anime_vfi_gui, "tensorrt_ready", return_value=ready):
+                self.assertEqual("ONIFLOW_TENSORRT" in anime_vfi_gui.engine_environment(), on and ready)
 
 
 if __name__ == "__main__":

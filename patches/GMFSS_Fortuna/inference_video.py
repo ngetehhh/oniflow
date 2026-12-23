@@ -212,6 +212,9 @@ model.load_model(args.modelDir, -1)
 print("Loaded model")
 model.eval()
 model.device()
+if args.union and args.amp:
+    from model.tensorrt_fusion import accelerate
+    accelerate(model)
 from model.warplayer import warp as backward_warp
 
 def clear_write_buffer(user_args, write_buffer, errors):

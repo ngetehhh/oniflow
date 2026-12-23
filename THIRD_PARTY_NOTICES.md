@@ -11,6 +11,7 @@ Oniflow uses third-party components. This document is not a final license audit.
 | realesr-animevideov3 model weights (Real-ESRGAN) | The project is BSD-3-Clause; its author has not confirmed that this covers the weights |
 | softmax-splatting (Simon Niklaus), modified, used by GMFSS | Academic purposes only; commercial license requested from Portland State University on 2026-12-23. The related patent is US12288346B2 |
 | PyTorch | BSD-3-Clause |
+| NVIDIA TensorRT 10.15.1 (not included; optional download from NVIDIA by the user) | NVIDIA TensorRT license: https://docs.nvidia.com/deeplearning/tensorrt/latest/reference/sla.html |
 | TorchVision | BSD |
 | OpenCV Python | Apache-2.0 |
 | CustomTkinter | CC0-1.0 according to package metadata |

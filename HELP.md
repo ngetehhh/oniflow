@@ -23,6 +23,15 @@ evenly from one drawing to the next. The length and the audio timing stay the sa
 - Strong: for longer repeats and noisy video. It can skip small movements.
 - If only the character stutters while the background keeps moving, those frames are not duplicates and stay as they are.
 
+## TensorRT
+
+Settings > Performance > TensorRT makes GMFSS faster on NVIDIA GeForce GTX 16-series, RTX 20-series and newer cards,
+most of all with high multipliers such as 8x. The picture stays the same.
+
+- Oniflow checks your card and downloads only the files it needs from NVIDIA, 330 to 500 MB.
+- The first video of every size takes about 10 seconds longer to start.
+- If TensorRT cannot be used for a video, for example without enough free VRAM, Oniflow works as it does without it.
+
 ## Upscale
 
 Enlarges the finished video 2x or 4x. It works on every new frame, so it adds a lot of time.

@@ -10,6 +10,7 @@ import os
 import ctypes
 import functools
 import hashlib
+import http.client
 import shutil
 import ssl
 import subprocess
@@ -23,10 +24,12 @@ import urllib.request
 import uuid
 import webbrowser
 import zipfile
+import zlib
 from datetime import date, datetime, timedelta, timezone
 from dataclasses import dataclass
 from ctypes import wintypes
 from pathlib import Path
+from typing import NamedTuple
 import tkinter
 from tkinter import PhotoImage, filedialog, messagebox
 
@@ -76,6 +79,7 @@ DEFAULT_SETTINGS = {
     "temp_dir": "",
     "delete_cache": True,
     "mixed_precision": True,
+    "tensorrt": False,
     "uhd_mode": "Auto (Recommended)",
     "open_output": False,
     "notify_complete": True,
@@ -1457,7 +1461,145 @@ def pipeline_script() -> Path:
 
 
 def engine_environment() -> dict[str, str]:
-    return {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    environment.pop("ONIFLOW_TENSORRT", None)
+    if load_settings()["tensorrt"] and tensorrt_ready():
+        environment["ONIFLOW_TENSORRT"] = str(TENSORRT_DIR)  # read by model/tensorrt_fusion.py
+    return environment
+
+
+# --- TensorRT ------------------------------------------------------------------------
+# Optional, for GMFSS on NVIDIA cards. NVIDIA's package holds the files for every card
+# (2.2 GB), so only the ones this card needs are read out of it, straight from NVIDIA.
+TENSORRT_VERSION = "10.15.1.29"
+TENSORRT_DIR = APP_DATA_ROOT / "tensorrt" / TENSORRT_VERSION
+TENSORRT_LICENSE_URL = "https://docs.nvidia.com/deeplearning/tensorrt/latest/reference/sla.html"
+_TENSORRT_LIBS = (
+    f"https://pypi.nvidia.com/tensorrt-cu12-libs/tensorrt_cu12_libs-{TENSORRT_VERSION}-py2.py3-none-win_amd64.whl"
+)
+_TENSORRT_BINDINGS = (
+    f"https://pypi.nvidia.com/tensorrt-cu12-bindings/tensorrt_cu12_bindings-{TENSORRT_VERSION}-cp310-none-win_amd64.whl"
+)
+
+
+class TensorrtFile(NamedTuple):
+    name: str
+    url: str
+    offset: int  # where its compressed data starts in the package
+    packed: int
+    size: int
+    sha256: str
+
+
+TENSORRT_FILES = (
+    TensorrtFile("tensorrt.cp310-win_amd64.pyd", _TENSORRT_BINDINGS, 253, 840364, 2870272,
+                 "d0b3447003297d3fcf7fd775dca8bc9a63e696ea41e2dd08d18b5252b0d19e47"),
+    TensorrtFile("nvonnxparser_10.dll", _TENSORRT_LIBS, 2190175169, 1283495, 3114096,
+                 "d8b7e0fd27b974084a479987becb6036177c38d9e2e32042976173c69502aa7c"),
+    TensorrtFile("nvinfer_plugin_10.dll", _TENSORRT_LIBS, 881565701, 17895733, 48420464,
+                 "27c0e062f6ae29e320573c7ead015a655d14de3ab7c3ab6b520571c1bce6056e"),
+    TensorrtFile("nvinfer_10.dll", _TENSORRT_LIBS, 673172484, 208393152, 412628080,
+                 "a6e31274a5e1dd3134f5214d3bbac30f97336d338a9db2547138b2d2c516a496"),
+)
+# By CUDA compute capability: GTX 16 / RTX 20, RTX 30, RTX 40, RTX 50.
+TENSORRT_CARD_FILES = {
+    "7.5": TensorrtFile("nvinfer_builder_resource_sm75_10.dll", _TENSORRT_LIBS, 1793962675, 103196587, 164719728,
+                        "7f758aa94010e584ac218c54c8e81483fa2e40277637f45b6e6bed685e966366"),
+    "8.6": TensorrtFile("nvinfer_builder_resource_sm86_10.dll", _TENSORRT_LIBS, 1629865483, 164097112, 248178800,
+                        "b53953aafa142d8d44a6965ec43b2a274cbe000ab81348404ac8d4d04b37046a"),
+    "8.9": TensorrtFile("nvinfer_builder_resource_sm89_10.dll", _TENSORRT_LIBS, 1456023065, 173842338, 260837488,
+                        "b89c2633b471bbf89f10ac966f5e86180025c146095c0fe975b6243341ff5909"),
+    "12.0": TensorrtFile("nvinfer_builder_resource_sm120_10.dll", _TENSORRT_LIBS, 1190879318, 265143667, 385914992,
+                         "d087e220abeb37a2111e633ea14db4c7abfcb53db552554bb5eb76d5b2fcc970"),
+}
+
+
+@functools.lru_cache(maxsize=1)
+def tensorrt_card() -> tuple[str, str]:
+    """Name and compute capability of the NVIDIA card the engine uses, or empty without one."""
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total,compute_cap,name", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        cards = [[part.strip() for part in line.split(",", 2)] for line in result.stdout.splitlines() if line.strip()]
+        _, capability, name = max(cards, key=lambda card: int(card[0]))  # the engine picks it the same way
+        return name, capability
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "", ""
+
+
+def tensorrt_files(capability: str) -> list[TensorrtFile]:
+    """The files this card needs; none when TensorRT does not support it."""
+    card_file = TENSORRT_CARD_FILES.get(capability)
+    return [*TENSORRT_FILES, card_file] if card_file else []
+
+
+def tensorrt_ready(folder: Path | None = None) -> bool:
+    folder = folder or TENSORRT_DIR
+
+    def complete(file: TensorrtFile) -> bool:
+        path = folder / file.name
+        return path.is_file() and path.stat().st_size == file.size
+
+    return all(map(complete, TENSORRT_FILES)) and any(map(complete, TENSORRT_CARD_FILES.values()))
+
+
+class TensorrtCancelled(Exception):
+    pass
+
+
+def download_tensorrt(files: list[TensorrtFile], folder: Path, progress, cancelled: threading.Event) -> None:
+    """Reads the files out of NVIDIA's package. Finished ones are kept when it is started again."""
+    folder.mkdir(parents=True, exist_ok=True)
+    needed = [file for file in files
+              if not ((folder / file.name).is_file() and (folder / file.name).stat().st_size == file.size)]
+    space = sum(file.size for file in needed) + 200 * 1024 * 1024
+    if shutil.disk_usage(folder).free < space:
+        raise OSError(f"There is not enough space on {folder.drive} ({space / 1e9:.1f} GB needed).")
+    total = sum(file.packed for file in files)
+    done = total - sum(file.packed for file in needed)
+    for file in needed:
+        partial = folder / f"{file.name}.part"
+        try:
+            with partial.open("wb") as handle:
+                unpack, digest, received, failures = zlib.decompressobj(-15), hashlib.sha256(), 0, 0
+                while received < file.packed:
+                    request = urllib.request.Request(file.url, headers={
+                        "User-Agent": UPDATE_REQUEST_HEADERS["User-Agent"],
+                        "Range": f"bytes={file.offset + received}-{file.offset + file.packed - 1}",
+                    })
+                    try:
+                        with urllib.request.urlopen(request, timeout=30, context=https_context()) as response:
+                            if response.status != 206:
+                                raise ValueError("The server did not send the requested part of the file.")
+                            while chunk := response.read(1024 * 1024):
+                                if cancelled.is_set():
+                                    raise TensorrtCancelled
+                                received += len(chunk)
+                                failures = 0
+                                data = unpack.decompress(chunk)
+                                digest.update(data)
+                                handle.write(data)
+                                progress(done + received, total)
+                        if received < file.packed:
+                            raise ConnectionError("The connection was closed too early.")
+                    except (OSError, http.client.HTTPException):
+                        # A dropped connection goes on where it stopped.
+                        failures += 1
+                        if failures > 4:
+                            raise
+                        if cancelled.wait(2 * failures):
+                            raise TensorrtCancelled from None
+                data = unpack.flush()
+                digest.update(data)
+                handle.write(data)
+            if digest.hexdigest() != file.sha256:
+                raise ValueError(f"{file.name} was damaged during the download. Try again.")
+            partial.replace(folder / file.name)
+        finally:
+            partial.unlink(missing_ok=True)
+        done += file.packed
 
 
 # --- After Effects panel -------------------------------------------------------------
@@ -1693,6 +1835,9 @@ class AnimeVfiPro:
         self.started_at = 0.0
         self.paused = False
         self.device_caps: dict[str, object] = {}
+        self.tensorrt_download: dict[str, object] = {
+            "active": False, "done": 0, "total": 0, "error": "", "cancel": threading.Event(),
+        }
         self.other_gpu: str | None = None  # set by the device check on PCs without an NVIDIA card
         self.available_backend_ids = available_backends(load_config(BASE_CONFIG_PATH))
         self.backend_labels = {backend: backend_label(backend) for backend in self.available_backend_ids}
@@ -2576,6 +2721,7 @@ class AnimeVfiPro:
         ).pack(fill="x", padx=14, pady=(4, 2))
         toggle("Performance", "delete_cache", "Delete cache after completion")
         toggle("Performance", "mixed_precision", "Enable mixed precision acceleration")
+        self._build_tensorrt_card(tab_content["Performance"], window)
         option(
             "Performance",
             "uhd_mode",
@@ -3814,6 +3960,149 @@ class AnimeVfiPro:
 
         layout()
         mark()
+
+    def _build_tensorrt_card(self, parent: ctk.CTkScrollableFrame, window: ctk.CTkToplevel) -> None:
+        card = ctk.CTkFrame(parent, fg_color="#111a2e", border_width=1, border_color="#263552")
+        card.pack(fill="x", padx=14, pady=(12, 4))
+        ctk.CTkLabel(card, text="TENSORRT (NVIDIA)", font=("Segoe UI", 12, "bold"), text_color="#38bdf8").pack(
+            anchor="w", padx=14, pady=(12, 2)
+        )
+        ctk.CTkLabel(
+            card,
+            text="Makes GMFSS faster, most of all with high multipliers such as 8x. The picture stays the same. "
+            "The first video of every size takes about 10 seconds longer to start. Needs mixed precision.",
+            text_color="#b6c2d2",
+            wraplength=620,
+            justify="left",
+        ).pack(anchor="w", padx=14, pady=(0, 6))
+        enabled = ctk.BooleanVar(value=bool(self.settings["tensorrt"]))
+        switch = ctk.CTkSwitch(
+            card, text="Use TensorRT for GMFSS", variable=enabled, fg_color="#1b2940", progress_color="#287bb5",
+            button_color="#dbeafe", button_hover_color="#ffffff",
+        )
+        switch.pack(anchor="w", padx=14, pady=(4, 6))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        status = ctk.CTkLabel(row, text="Checking the graphics card...", text_color="#94a3b8", anchor="w",
+                              justify="left", wraplength=500)
+        status.pack(side="left", fill="x", expand=True)
+        button = ctk.CTkButton(row, text="", width=90, fg_color="#475569", hover_color="#64748b")
+        name = capability = ""
+
+        def set_enabled(value: bool) -> None:
+            enabled.set(value)
+            self.settings["tensorrt"] = value
+            try:
+                self._save_settings_file(self.settings)
+            except OSError as exc:
+                messagebox.showerror("TensorRT", f"Oniflow could not save the settings.\n\n{exc}", parent=window)
+
+        def show_button(text: str, command) -> None:
+            button.configure(text=text, command=command, state="normal")
+            button.pack(side="right", padx=(10, 0))
+
+        def remove() -> None:
+            if self.process:
+                messagebox.showinfo("TensorRT", "Wait until the current job is finished.", parent=window)
+                return
+            if not messagebox.askyesno("TensorRT", "Remove the downloaded TensorRT files?", parent=window):
+                return
+            set_enabled(False)
+            shutil.rmtree(TENSORRT_DIR.parent, ignore_errors=True)
+            self._log("TensorRT removed.")
+
+        def toggle() -> None:
+            if not enabled.get() or tensorrt_ready():
+                set_enabled(enabled.get())
+                return
+            size = sum(file.packed for file in tensorrt_files(capability)) / 1e6
+            if messagebox.askyesno(
+                "TensorRT",
+                f"{name} supports TensorRT.\n\nOniflow will download {size:.0f} MB from NVIDIA. It is used under "
+                f"NVIDIA's TensorRT license, which you accept by continuing:\n{TENSORRT_LICENSE_URL}\n\nDownload now?",
+                parent=window,
+            ):
+                self._start_tensorrt_download(tensorrt_files(capability))
+            else:
+                enabled.set(False)
+
+        def refresh() -> None:
+            if not window.winfo_exists():
+                return
+            download = self.tensorrt_download
+            supported = bool(tensorrt_files(capability))
+            if download["active"]:
+                switch.configure(state="disabled")
+                enabled.set(True)
+                status.configure(text=f"Downloading: {download['done'] / 1e6:.0f} of {download['total'] / 1e6:.0f} MB. "
+                                      "You can keep using Oniflow.")
+                show_button("Cancel", download["cancel"].set)
+            else:
+                enabled.set(bool(self.settings["tensorrt"]) and tensorrt_ready())
+                switch.configure(state="normal" if supported else "disabled")
+                if not supported:
+                    card_name = name or "This graphics card"
+                    status.configure(text=f"Not supported: {card_name}. TensorRT needs an NVIDIA GeForce GTX 16-series, "
+                                          "RTX 20-series or newer card.")
+                    button.pack_forget()
+                elif tensorrt_ready():
+                    status.configure(text=f"Supported: {name}. Downloaded, {'on' if enabled.get() else 'off'}.")
+                    show_button("Remove", remove)
+                else:
+                    size = sum(file.packed for file in tensorrt_files(capability)) / 1e6
+                    problem = f"Download failed: {download['error']}\n" if download["error"] else ""
+                    status.configure(text=f"{problem}Supported: {name}. Turn it on to download {size:.0f} MB.")
+                    button.pack_forget()
+            window.after(400, refresh)
+
+        def detected(worker: threading.Thread) -> None:
+            nonlocal name, capability
+            if not window.winfo_exists():
+                return
+            if worker.is_alive():
+                window.after(100, detected, worker)
+                return
+            name, capability = tensorrt_card()
+            refresh()
+
+        switch.configure(command=toggle, state="disabled")
+        worker = threading.Thread(target=tensorrt_card, daemon=True)
+        worker.start()
+        detected(worker)
+
+    def _start_tensorrt_download(self, files: list[TensorrtFile]) -> None:
+        """Runs on when Settings is closed; the card in Settings follows self.tensorrt_download."""
+        download = self.tensorrt_download
+        if download["active"]:
+            return
+        download.update(active=True, done=0, total=sum(file.packed for file in files), error="", cancel=threading.Event())
+
+        def progress(done: int, total: int) -> None:
+            download["done"] = done
+
+        def finished(error: str | None) -> None:
+            if error is None:
+                self.settings["tensorrt"] = True
+                try:
+                    self._save_settings_file(self.settings)
+                except OSError as exc:
+                    error = str(exc)
+            download.update(active=False, error=error or "")
+            self._log(f"TensorRT was not downloaded: {error}" if error else
+                      "TensorRT is ready and on." if self.settings["tensorrt"] else "TensorRT download cancelled.")
+
+        def work() -> None:
+            try:
+                download_tensorrt(files, TENSORRT_DIR, progress, download["cancel"])
+                error = None
+            except TensorrtCancelled:
+                error = ""
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+            self.root.after(0, finished, error)
+
+        self._log("Downloading TensorRT from NVIDIA...")
+        threading.Thread(target=work, daemon=True).start()
 
     def _build_ae_extension_card(self, parent: ctk.CTkScrollableFrame, window: ctk.CTkToplevel) -> None:
         card = ctk.CTkFrame(parent, fg_color="#111a2e", border_width=1, border_color="#263552")
