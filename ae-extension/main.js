@@ -1166,6 +1166,9 @@ async function cutClip(item, start, end, workFolder) {
     "-ss", Math.max(0, (firstFrame - 0.5) / layer.fps).toFixed(6), "-i", layer.file,
     "-t", (duration + 0.5 / layer.fps).toFixed(6),
     "-map", "0:v:0", "-an", "-sn", "-dn",
+    // At the end of the file there is no such frame: repeat the last one, or the result would
+    // stop early and leave the end of the layer empty. "-t" drops what isn't needed.
+    ...(layer.project ? [] : ["-vf", "tpad=stop_mode=clone:stop=2"]),
     "-c:v", "ffv1", "-level", "3",
     clip,
   ]);
