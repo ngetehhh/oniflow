@@ -378,21 +378,29 @@ function oni_hasRamp() {
     return oni_json({ installed: false });
 }
 
-// After Effects puts the two Time Remap keyframes at the start and end of the whole file. Move them
-// to the first and last frame of the cut, unless the user already changed them.
+// Put Time Remap keyframes at the first and last visible frame of the cut. After Effects puts them
+// at the start and end of the whole file, and a copied layer brings the ones of its old cut along.
+// A curve that is not straight inside the cut is the user's own and stays as it is.
 function oni_keysAtCut(layer, remap) {
-    var frame = layer.containingComp.frameDuration;
-    var end = layer.source.duration;
-    var from = layer.inPoint;
-    var to = layer.outPoint - frame;
-    var near = function (a, b) { return Math.abs(a - b) < frame / 2; };
-    if (remap.numKeys !== 2 || to - from < frame / 2 ||
-        !near(remap.keyTime(1), layer.startTime) || !near(remap.keyValue(1), 0) ||
-        !near(remap.keyTime(2), layer.startTime + end) || !near(remap.keyValue(2), end)) return;
-    var values = [remap.valueAtTime(from, true), remap.valueAtTime(to, true)];
-    remap.setValuesAtTimes([from, to], values);
-    for (var i = remap.numKeys; i > 0; i--) {
-        if (!near(remap.keyTime(i), from) && !near(remap.keyTime(i), to)) remap.removeKey(i);
+    var comp = layer.containingComp;
+    var half = comp.frameDuration / 2;
+    var from = Math.max(layer.inPoint, 0);
+    var to = Math.min(layer.outPoint, comp.duration) - comp.frameDuration;
+    if (to - from < half) return;
+    var first = remap.valueAtTime(from, true);
+    var last = remap.valueAtTime(to, true);
+    var straight = function (time, value) {
+        return Math.abs(first + (last - first) * (time - from) / (to - from) - value) < half;
+    };
+    for (var i = 1; i < 20; i++) {
+        var time = from + (to - from) * i / 20;
+        if (!straight(time, remap.valueAtTime(time, true))) return;
+    }
+    var plain = true;
+    for (var k = 1; k <= remap.numKeys; k++) plain = plain && straight(remap.keyTime(k), remap.keyValue(k));
+    remap.setValuesAtTimes([from, to], [first, last]);
+    for (var n = remap.numKeys; plain && n > 0; n--) {
+        if (remap.keyTime(n) < from - half || remap.keyTime(n) > to + half) remap.removeKey(n);
     }
 }
 

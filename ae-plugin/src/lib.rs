@@ -108,7 +108,8 @@ impl Curve {
             return Ok(Some(target * self.step));
         }
         let here = self.value(now)?;
-        if self.inside == 0.5 && here.floor() as i32 == frame {
+        // At the very edge of a frame After Effects may still show the one next to it.
+        if self.inside == 0.5 && (here - target).abs() < 0.4 {
             return Ok(Some(now));
         }
         for direction in [1.0, -1.0] {
