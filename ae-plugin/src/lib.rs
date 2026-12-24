@@ -12,7 +12,8 @@ use std::sync::OnceLock;
 
 #[derive(Eq, PartialEq, Hash, Clone, Copy, Debug)]
 enum Params {
-    SkipRepeats,
+    RemoveDuplicates,
+    SmoothMotion,
 }
 
 #[derive(Default)]
@@ -174,11 +175,14 @@ impl Plan {
 }
 
 /// The plan, and the layer times that show its frames.
-fn plan(in_data: &InData, now: f64, tick: f64, skip_repeats: bool) -> Result<(Vec<Option<f64>>, Plan), Error> {
+fn plan(in_data: &InData, now: f64, tick: f64, skip_repeats: bool, smooth: bool) -> Result<(Vec<Option<f64>>, Plan), Error> {
     let curve = Curve::read(in_data)?;
     let mut at = curve.value(now)?.clamp(0.0, curve.last as f64);
     if (at - at.round()).abs() < EXACT {
         at = at.round();
+    }
+    if !smooth {
+        at = at.floor(); // the clip's own frame rate; only its duplicates are replaced
     }
     let frame = at.floor() as i32;
     let (first, last) = if skip_repeats {
@@ -274,8 +278,11 @@ fn make<T: Channel>(first: &Layer, second: &Layer, output: &mut Layer, between: 
 
 impl AdobePluginGlobal for Plugin {
     fn params_setup(&self, params: &mut ae::Parameters<Params>, _: InData, _: OutData) -> Result<(), Error> {
-        params.add(Params::SkipRepeats, "Skip repeated frames", ae::CheckBoxDef::setup(|p| {
+        params.add(Params::RemoveDuplicates, "Remove duplicates", ae::CheckBoxDef::setup(|p| {
             p.set_default(false);
+        }))?;
+        params.add(Params::SmoothMotion, "Smooth motion", ae::CheckBoxDef::setup(|p| {
+            p.set_default(true);
         }))
     }
 
@@ -289,8 +296,9 @@ impl AdobePluginGlobal for Plugin {
                 let scale = in_data.time_scale() as f64;
                 let now = in_data.current_time() as f64 / scale;
                 let tick = in_data.time_step().unsigned_abs() as f64 / scale;
-                let skip_repeats = params.checkout(Params::SkipRepeats)?.as_checkbox()?.value();
-                let (times, plan) = plan(&in_data, now, tick, skip_repeats).unwrap_or_default();
+                let skip_repeats = params.checkout(Params::RemoveDuplicates)?.as_checkbox()?.value();
+                let smooth = params.checkout(Params::SmoothMotion)?.as_checkbox()?.value();
+                let (times, plan) = plan(&in_data, now, tick, skip_repeats, smooth).unwrap_or_default();
                 extra.callbacks().guid_mix_in_ptr(&[plan.at, plan.first as f64])?;
                 let mut request = extra.output_request();
                 let tick = (tick * SCALE as f64) as i32;
