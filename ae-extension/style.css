@@ -54,6 +54,7 @@ body.glass .segmented,
 body.glass select,
 body.glass input[type="text"],
 body.glass .job,
+body.glass .group,
 body.glass .message,
 body.glass .path,
 body.glass button.ghost,
@@ -75,6 +76,7 @@ body.has-media:not(.glass) .segmented,
 body.has-media:not(.glass) select,
 body.has-media:not(.glass) input[type="text"],
 body.has-media:not(.glass) .job,
+body.has-media:not(.glass) .group,
 body.has-media:not(.glass) .message,
 body.has-media:not(.glass) .path,
 body.has-media:not(.glass) button.ghost,
@@ -90,7 +92,6 @@ body.has-media h2,
 body.has-media .row > label,
 body.has-media .selection .kind,
 body.has-media .picked .kind,
-body.has-media .note,
 body.has-media .stats,
 body.has-media #job-step { color: rgba(255, 255, 255, 0.78); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); }
 body.has-media .toggle, body.has-media .page-head strong, body.has-media .selection .name, body.has-media .picked .name { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); }
@@ -99,7 +100,6 @@ body.has-media .segmented button { color: rgba(255, 255, 255, 0.8); text-shadow:
 body.textured { --dim: #9aa6bb; --muted: #aeb9cb; }
 body.textured h2,
 body.textured .row > label,
-body.textured .note,
 body.textured .stats,
 body.textured .toggle,
 body.textured .picked { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.6); }
@@ -110,6 +110,7 @@ body.has-video .segmented,
 body.has-video select,
 body.has-video input[type="text"],
 body.has-video .job,
+body.has-video .group,
 body.has-video .message,
 body.has-video .path,
 body.has-video button.ghost,
@@ -125,6 +126,7 @@ body.has-video.glass .segmented,
 body.has-video.glass select,
 body.has-video.glass input[type="text"],
 body.has-video.glass .job,
+body.has-video.glass .group,
 body.has-video.glass .message,
 body.has-video.glass .path,
 body.has-video.glass button.ghost,
@@ -433,7 +435,10 @@ button:focus-visible, select:focus-visible { outline: 1px solid var(--accent); o
 
 /* ---------- Settings ---------- */
 
-.page-head { display: flex; align-items: center; gap: 8px; margin: -2px 0 2px; }
+.group { margin-top: 6px; padding: 6px 8px 7px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--panel); }
+.group h2 { margin: 0; color: var(--link); }
+.group .row > label { width: 44px; font-size: 10px; }
+.page-head { display: flex; align-items: center; gap: 8px; }
 .page-head strong { font-size: 12px; }
 button.back {
   display: flex;
@@ -450,7 +455,7 @@ button.back {
 }
 button.back:hover { color: #fff; border-color: var(--line-hover); }
 
-.path-row { display: flex; gap: 5px; margin-top: 5px; align-items: center; }
+.path-row { display: flex; gap: 5px; margin: 5px 0 0 49px; align-items: center; }
 .path {
   flex: 1;
   min-width: 0;
@@ -465,10 +470,12 @@ button.back:hover { color: #fff; border-color: var(--line-hover); }
   white-space: nowrap;
 }
 
-.toggle { display: flex; align-items: center; gap: 8px; height: 22px; color: var(--soft); cursor: pointer; }
+.toggle { display: flex; align-items: center; gap: 8px; height: 20px; color: var(--soft); cursor: pointer; }
 .toggle input { display: none; }
 .toggle span {
   flex: none;
+  order: 1;
+  margin-left: auto;
   position: relative;
   width: 26px;
   height: 14px;
@@ -491,11 +498,11 @@ button.back:hover { color: #fff; border-color: var(--line-hover); }
 .toggle input:checked + span { background: var(--gradient); border-color: transparent; }
 .toggle input:checked + span::after { transform: translateX(12px); background: #fff; }
 
-.swatches { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 5px; }
 .swatch {
   position: relative;
-  width: 22px;
-  height: 22px;
+  width: 16px;
+  height: 16px;
   padding: 0;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -518,10 +525,9 @@ button.back:hover { color: #fff; border-color: var(--line-hover); }
 }
 .slider b { flex: none; width: 30px; text-align: right; color: var(--soft); font-weight: 600; font-variant-numeric: tabular-nums; }
 
-.note { margin: 10px 0 0; color: var(--dim); font-size: 10px; }
-.reset-row { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.settings-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 7px; font-size: 10px; }
+.settings-foot .ghost { margin-left: auto; }
 #reset-settings.confirm { border-color: #f87171; color: #fca5a5; }
-.note button { font-size: 10px; }
 
 /* ---------- Oniflow missing ---------- */
 
@@ -536,3 +542,5 @@ button.back:hover { color: #fff; border-color: var(--line-hover); }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
 
 .hidden { display: none !important; }
+
+@media (max-width: 270px) { .segmented button { padding: 0; font-size: 9px; } }

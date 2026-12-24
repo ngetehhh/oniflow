@@ -89,52 +89,69 @@
       </button>
       <strong>Settings</strong>
     </div>
-    <h2>Save results to</h2>
-    <div class="segmented" id="output-mode" data-values="project:Project folder,custom:Custom folder"></div>
-    <div class="path-row">
-      <div class="path" id="output-path"></div>
-      <button class="ghost" id="browse">Browse</button>
-    </div>
-    <h2>File format</h2>
-    <div class="segmented" id="output-format" data-values="mp4:MP4 (small),mov:MOV ProRes (large)"></div>
-
-    <h2>Background</h2>
-    <div class="segmented" id="bg-mode" data-values="color:Color,image:Image,video:Video"></div>
-    <div id="bg-color-row">
-      <div class="swatches" id="bg-swatches"></div>
+    <section class="group">
+      <h2>Results</h2>
       <div class="row">
-        <label>Texture</label>
-        <div class="segmented" id="bg-texture" data-values="none:Plain,grunge:Grunge,contour:Contour,crystal:Crystal"></div>
+        <label>Save to</label>
+        <div class="segmented" id="output-mode" data-values="project:Project folder,custom:Custom"></div>
       </div>
-    </div>
-    <div id="bg-media-row" class="hidden">
       <div class="path-row">
-        <div class="path" id="bg-path"></div>
-        <button class="ghost" id="bg-browse">Browse</button>
+        <div class="path" id="output-path"></div>
+        <button class="ghost" id="browse">Browse</button>
       </div>
       <div class="row">
-        <label>Effect</label>
-        <div class="segmented" id="bg-effect" data-values="none:None,blur:Blur,glass:Liquid Glass"></div>
+        <label>Format</label>
+        <div class="segmented" id="output-format" title="MP4: small files. MOV ProRes: large files." data-values="mp4:MP4,mov:MOV ProRes"></div>
       </div>
-      <div class="row" id="bg-amount-row">
-        <label for="bg-amount" id="bg-amount-label">Strength</label>
-        <div class="slider"><input type="range" id="bg-amount" min="0" max="100" step="1"><b id="bg-amount-value"></b></div>
-      </div>
+    </section>
+
+    <section class="group">
+      <h2>Background</h2>
       <div class="row">
-        <label for="bg-dim">Darken</label>
-        <div class="slider"><input type="range" id="bg-dim" min="0" max="90" step="1"><b id="bg-dim-value"></b></div>
+        <label>Type</label>
+        <div class="segmented" id="bg-mode" data-values="color:Color,image:Image,video:Video"></div>
       </div>
+      <div id="bg-color-row">
+        <div class="row">
+          <label>Color</label>
+          <div class="swatches" id="bg-swatches"></div>
+        </div>
+        <div class="row">
+          <label>Texture</label>
+          <div class="segmented" id="bg-texture" data-values="none:Plain,grunge:Grunge,contour:Contour,crystal:Crystal"></div>
+        </div>
+      </div>
+      <div id="bg-media-row" class="hidden">
+        <div class="path-row">
+          <div class="path" id="bg-path"></div>
+          <button class="ghost" id="bg-browse">Browse</button>
+        </div>
+        <div class="row">
+          <label>Effect</label>
+          <div class="segmented" id="bg-effect" data-values="none:None,blur:Blur,glass:Liquid Glass"></div>
+        </div>
+        <div class="row" id="bg-amount-row">
+          <label for="bg-amount" id="bg-amount-label">Strength</label>
+          <div class="slider"><input type="range" id="bg-amount" min="0" max="100" step="1"><b id="bg-amount-value"></b></div>
+        </div>
+        <div class="row">
+          <label for="bg-dim">Darken</label>
+          <div class="slider"><input type="range" id="bg-dim" min="0" max="90" step="1"><b id="bg-dim-value"></b></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="group">
+      <h2>Interpolate</h2>
+      <label class="toggle" title="Shows a Duplicates choice under Interpolate: moves evenly between drawings that anime repeats for 2-3 frames"><input type="checkbox" id="use-duplicates"><span></span>Show Duplicates</label>
+      <label class="toggle"><input type="checkbox" id="hide-original"><span></span>Hide the original layer</label>
+      <label class="toggle"><input type="checkbox" id="open-folder"><span></span>Open the folder when done</label>
+    </section>
+
+    <div class="settings-foot">
+      <button class="text" id="open-app" title="Scene and held-frame protection, GPU limit and cache follow the Oniflow app.">More in Oniflow</button>
+      <button class="ghost" id="reset-settings">Reset to default</button>
     </div>
-
-    <h2>Interpolation</h2>
-    <label class="toggle" title="Moves evenly between drawings that anime repeats for 2-3 frames"><input type="checkbox" id="use-duplicates"><span></span>Show Duplicates (remove repeated frames)</label>
-
-    <h2>Layers</h2>
-    <label class="toggle"><input type="checkbox" id="hide-original"><span></span>Hide the original layer</label>
-    <label class="toggle"><input type="checkbox" id="open-folder"><span></span>Open the output folder when done</label>
-
-    <p class="note">Scene and held-frame protection, GPU limit and cache follow the Oniflow app. <button class="text" id="open-app">Open Oniflow</button></p>
-    <div class="reset-row"><button class="ghost" id="reset-settings">Reset to default</button></div>
   </main>
 
   <script src="main.js"></script>
