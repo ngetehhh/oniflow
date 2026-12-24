@@ -986,6 +986,22 @@ function renderSummary() {
   $("interpolate").disabled = state.busy || !state.engine || !count;
 }
 
+// Oniflow Ramp and Time Remap on the selected clips, in one click.
+async function addRamp() {
+  $("ramp").disabled = true;
+  try {
+    const result = await evalHost("oni_ramp()");
+    const skipped = result.skipped.length ? ` Skipped: ${result.skipped.join(", ")}.` : "";
+    if (result.done) setMessage(`Smooth Time Remap is on for ${result.done} clip${result.done > 1 ? "s" : ""}. Stretch and cut as you like.${skipped}`, "ok");
+    else setMessage(skipped.trim(), "error");
+  } catch (error) {
+    setMessage(error.message, "error");
+  } finally {
+    $("ramp").disabled = false;
+    refreshSelection();
+  }
+}
+
 async function refreshSelection() {
   if (state.busy || document.hidden || state.checking) return; // each check runs a script inside After Effects
   state.checking = true;
@@ -1400,6 +1416,8 @@ function start() {
   $("open-app").addEventListener("click", openApp);
   $("reset-settings").addEventListener("click", resetPanelSettings);
   $("interpolate").addEventListener("click", interpolate);
+  $("ramp").addEventListener("click", addRamp);
+  evalHost("oni_hasRamp()").then((found) => $("ramp").classList.toggle("hidden", !found.installed), () => {});
   $("cancel").addEventListener("click", cancel);
   fillFrameRates();
   renderSettings();

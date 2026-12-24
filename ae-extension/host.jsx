@@ -367,3 +367,65 @@ function oni_chooseFolder(start) {
     var picked = folder.exists ? folder.selectDlg("Save Oniflow results to") : Folder.selectDialog("Save Oniflow results to");
     return oni_json({ folder: picked ? picked.fsName : "" });
 }
+
+// Oniflow's own effect, which makes the pictures between the clip's frames on any Time Remap.
+var ONI_RAMP = "ONIFLOW Ramp";
+// The layer keeps its keyframes. Asked 10000 seconds ahead, the expression answers with the
+// clip at normal speed, from which the effect takes the frames it needs.
+var ONI_RAMP_EXPRESSION = "/* Oniflow Ramp */ time - startTime > 5000 ? time - startTime - 10000 : value";
+
+function oni_hasRamp() {
+    for (var i = 0; i < app.effects.length; i++) {
+        if (app.effects[i].matchName === ONI_RAMP) return oni_json({ installed: true });
+    }
+    return oni_json({ installed: false });
+}
+
+// Returns "" when done, otherwise why the layer was skipped.
+function oni_rampLayer(layer) {
+    var source = layer instanceof AVLayer ? layer.source : null;
+    if (!source || !source.hasVideo || !(source.duration > 0) || !layer.canSetTimeRemapEnabled) return "not a video";
+    if (Math.abs(layer.stretch - 100) > 0.001) return "Stretch must be 100%";
+    var remap = layer.property("ADBE Time Remapping");
+    if (layer.timeRemapEnabled && remap.expressionEnabled && remap.expression.indexOf("Oniflow Ramp") < 0) return "Time Remap has an expression";
+    if (!layer.timeRemapEnabled) {
+        var inPoint = layer.inPoint;
+        var outPoint = layer.outPoint;
+        layer.timeRemapEnabled = true;
+        layer.inPoint = inPoint;
+        layer.outPoint = outPoint;
+    }
+    remap.expression = ONI_RAMP_EXPRESSION;
+    if (remap.expressionError) throw new Error(remap.expressionError);
+    layer.frameBlendingType = FrameBlendingType.NO_FRAME_BLEND;
+    var effects = layer.property("ADBE Effect Parade");
+    for (var i = 1; i <= effects.numProperties; i++) {
+        if (effects.property(i).matchName === ONI_RAMP) return "";
+    }
+    var effect = effects.addProperty(ONI_RAMP);
+    // Clips at their drawn frame rate hold each drawing for 2-3 frames; faster ones were made smooth already.
+    effect.property(1).setValue(source.frameRate <= 30 ? 1 : 0);
+    if (effect.propertyIndex > 1) effect.moveTo(1); // before effects that change the picture
+    return "";
+}
+
+function oni_ramp() {
+    var comp = oni_activeComp();
+    if (!comp || !comp.selectedLayers.length) return oni_json({ error: "Select one or more clips in the timeline first." });
+    var layers = comp.selectedLayers;
+    var done = 0;
+    var skipped = [];
+    app.beginUndoGroup("Oniflow Ramp");
+    try {
+        for (var i = 0; i < layers.length; i++) {
+            var reason = oni_rampLayer(layers[i]);
+            if (reason) skipped.push(layers[i].name + ": " + reason);
+            else done++;
+        }
+        return oni_json({ done: done, skipped: skipped });
+    } catch (error) {
+        return oni_json({ error: "Oniflow Ramp could not be added: " + error.toString() + " Press Ctrl+Z to undo." });
+    } finally {
+        app.endUndoGroup();
+    }
+}

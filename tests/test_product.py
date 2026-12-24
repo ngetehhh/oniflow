@@ -677,7 +677,7 @@ class ProductTests(unittest.TestCase):
         self.assertIn("--enable-nodejs", manifest)
         host = (source / "host.jsx").read_text(encoding="utf-8")
         panel = (source / "main.js").read_text(encoding="utf-8")
-        for name in ("oni_selection", "oni_renderLayer", "oni_placeResult", "oni_chooseFolder"):
+        for name in ("oni_selection", "oni_renderLayer", "oni_placeResult", "oni_chooseFolder", "oni_hasRamp", "oni_ramp"):
             self.assertIn(name, panel)
             self.assertIn(f"function {name}(", host)
         self.assertIn("--ae-job", panel)
