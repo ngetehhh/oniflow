@@ -57,6 +57,7 @@ body.glass .job,
 body.glass .message,
 body.glass .path,
 body.glass button.ghost,
+body.glass button.card:not(.main),
 body.glass button.back {
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05));
   -webkit-backdrop-filter: url(#liquid-glass) blur(var(--glass-blur)) saturate(170%);
@@ -77,6 +78,7 @@ body.has-media:not(.glass) .job,
 body.has-media:not(.glass) .message,
 body.has-media:not(.glass) .path,
 body.has-media:not(.glass) button.ghost,
+body.has-media:not(.glass) button.card:not(.main),
 body.has-media:not(.glass) button.back {
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
@@ -87,10 +89,11 @@ body.has-media select option { background: #1f2024; }
 body.has-media h2,
 body.has-media .row > label,
 body.has-media .selection .kind,
+body.has-media .picked .kind,
 body.has-media .note,
 body.has-media .stats,
 body.has-media #job-step { color: rgba(255, 255, 255, 0.78); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); }
-body.has-media .toggle, body.has-media .page-head strong, body.has-media .selection .name { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); }
+body.has-media .toggle, body.has-media .page-head strong, body.has-media .selection .name, body.has-media .picked .name { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7); }
 body.has-media .segmented button { color: rgba(255, 255, 255, 0.8); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5); }
 /* A texture draws lines behind the small grey text, so that text gets lighter and a soft shadow. */
 body.textured { --dim: #9aa6bb; --muted: #aeb9cb; }
@@ -99,7 +102,7 @@ body.textured .row > label,
 body.textured .note,
 body.textured .stats,
 body.textured .toggle,
-body.textured .selection li.empty { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.6); }
+body.textured .picked { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.6); }
 /* Over a video nothing is blurred live (After Effects would repaint it every frame): dark glass. */
 body.has-video header,
 body.has-video .selection,
@@ -110,6 +113,7 @@ body.has-video .job,
 body.has-video .message,
 body.has-video .path,
 body.has-video button.ghost,
+body.has-video button.card:not(.main),
 body.has-video button.back {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -124,6 +128,7 @@ body.has-video.glass .job,
 body.has-video.glass .message,
 body.has-video.glass .path,
 body.has-video.glass button.ghost,
+body.has-video.glass button.card:not(.main),
 body.has-video.glass button.back {
   background: linear-gradient(135deg, rgba(40, 46, 58, 0.62), rgba(10, 12, 16, 0.55));
 }
@@ -136,14 +141,14 @@ button:disabled { cursor: default; }
 header {
   display: flex;
   align-items: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 8px 0 10px;
+  gap: 6px;
+  height: 26px;
+  padding: 0 5px 0 8px;
   border-bottom: 1px solid var(--line-soft);
 }
-.logo { width: 18px; height: 18px; border-radius: 5px; box-shadow: 0 0 0 1px rgba(99, 132, 190, 0.35); }
+.logo { width: 15px; height: 15px; border-radius: 4px; box-shadow: 0 0 0 1px rgba(99, 132, 190, 0.35); }
 header strong {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   background: var(--title);
   -webkit-background-clip: text;
@@ -169,11 +174,11 @@ button.icon {
   flex: none;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: none;
   color: var(--muted);
   transition: color 0.15s, background 0.15s;
@@ -183,7 +188,7 @@ button.icon.on { color: #fff; background: var(--accent-soft); }
 
 /* ---------- Page ---------- */
 
-.page { padding: 8px 10px 10px; animation: fade 0.15s ease; }
+.page { padding: 6px 8px 8px; animation: fade 0.15s ease; }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 
 h2 {
@@ -195,29 +200,16 @@ h2 {
   color: var(--dim);
 }
 .page > h2:first-child { margin-top: 2px; }
-.head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
-.head h2 { margin: 0; }
-.count {
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: #fff;
-  font-size: 9px;
-  font-weight: 700;
-}
 
-.row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.row { display: flex; align-items: center; gap: 5px; margin-top: 5px; }
 .row > label { flex: none; width: 58px; color: var(--muted); }
 .row > :last-child { flex: 1; min-width: 0; }
 
-.inline { display: flex; gap: 4px; }
-.inline select { flex: 1; min-width: 0; }
-.inline input { flex: none; width: 52px; }
 
 select, input[type="text"] {
   width: 100%;
-  height: 24px;
-  padding: 0 7px;
+  height: 22px;
+  padding: 0 5px;
   background: var(--field);
   color: var(--text);
   border: 1px solid var(--line);
@@ -239,7 +231,7 @@ option { background: var(--field); }
 .segmented button {
   flex: 1;
   min-width: 0;
-  height: 20px;
+  height: 16px;
   padding: 0 3px;
   border: 0;
   border-radius: 5px;
@@ -256,8 +248,8 @@ option { background: var(--field); }
 
 button.primary {
   width: 100%;
-  height: 30px;
-  margin-top: 9px;
+  height: 24px;
+  margin-top: 5px;
   border: 0;
   border-radius: 7px;
   background: var(--gradient);
@@ -284,7 +276,6 @@ button.ghost {
   font-weight: 600;
 }
 button.ghost:hover { border-color: var(--line-hover); }
-button.ghost.wide { width: 100%; height: 28px; margin-top: 6px; font-size: 11px; }
 button.ghost:disabled { opacity: 0.35; }
 
 button.text {
@@ -297,20 +288,73 @@ button.text {
 button.text:hover:not(:disabled) { color: #fff; }
 button.text:disabled { opacity: 0.4; }
 
+/* ---------- Main actions and their options ---------- */
+
+.cards { display: flex; gap: 5px; margin-top: 6px; }
+#live-tools { display: flex; flex: 2 1 17px; gap: 5px; min-width: 0; }
+button.card {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 46px;
+  padding: 6px 2px 5px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--field);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.15;
+  transition: border-color 0.15s, transform 0.1s;
+}
+button.card svg { flex: none; color: var(--link); }
+button.card:hover:not(:disabled) { border-color: var(--line-hover); }
+button.card:active:not(:disabled) { transform: translateY(1px); }
+button.card:disabled { opacity: 0.4; }
+button.card.main { border-color: transparent; background: var(--gradient); background-origin: border-box; color: #fff; }
+button.card.main svg { color: #fff; }
+button:focus-visible, select:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+.options { display: flex; gap: 2px; margin-top: 4px; }
+.options select { flex: 1 1 auto; min-width: 0; width: 0; height: 20px; padding: 0 2px; border-color: transparent; background: none; color: var(--soft); font-size: 10px; text-align: center; }
+.options input { flex: none; width: 36px; height: 20px; padding: 0 4px; font-size: 10px; text-align: center; }
+
 /* ---------- Selection ---------- */
+
+.picked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 18px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: default;
+}
+.picked.many { cursor: pointer; }
+.picked.empty .name { color: var(--muted); }
+.picked .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picked .kind { flex: none; color: var(--dim); font-size: 10px; font-variant-numeric: tabular-nums; }
+.picked.many .kind { color: var(--link); }
+
 
 .selection {
   list-style: none;
-  margin: 0;
-  padding: 2px 0;
-  max-height: 92px;
+  margin: 4px 0 0;
+  padding: 1px 0;
+  max-height: 80px;
   overflow-y: auto;
   border-radius: 7px;
   background: var(--panel);
   border: 1px solid var(--line-soft);
 }
-.selection li { display: flex; align-items: center; gap: 6px; height: 21px; padding: 0 7px; }
-.selection li.empty { justify-content: center; height: 30px; color: var(--dim); }
+.selection li { display: flex; align-items: center; gap: 6px; height: 19px; padding: 0 6px; }
 .badge {
   flex: none;
   width: 24px;
@@ -320,7 +364,7 @@ button.text:disabled { opacity: 0.4; }
   font-weight: 800;
   text-align: center;
 }
-.badge.footage { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+.badge.footage, .badge.ramp { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
 .badge.render { background: rgba(109, 93, 252, 0.22); color: #c4b5fd; }
 .badge.unsupported { background: rgba(91, 104, 130, 0.2); color: var(--dim); }
 .selection .name, .queue .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -330,8 +374,8 @@ button.text:disabled { opacity: 0.4; }
 /* ---------- Job ---------- */
 
 .job {
-  margin-top: 9px;
-  padding: 8px 9px;
+  margin-top: 6px;
+  padding: 6px 8px;
   border-radius: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -374,8 +418,8 @@ button.text:disabled { opacity: 0.4; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 
 .message {
-  margin: 9px 0 0;
-  padding: 7px 9px;
+  margin: 6px 0 0;
+  padding: 4px 7px;
   border-radius: 7px;
   background: var(--panel);
   border: 1px solid var(--line-soft);

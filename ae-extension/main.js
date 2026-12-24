@@ -48,6 +48,7 @@ const state = {
   engine: null,
   settings: { ...DEFAULT_PANEL_SETTINGS },
   selection: null,
+  showLayers: false, // the list of all selected clips is open
   selectionText: "",
   busy: false,
   process: null,
@@ -205,7 +206,7 @@ function fillModels() {
   const versions = models.map(splitModel).filter(([family]) => family === "RIFE").map(([, version]) => version);
   const appDefault = readAppSettings().default_backend;
   select.innerHTML = "";
-  for (const [value, label] of [["", `App default (${models.includes(appDefault) ? appDefault : models[0]})`], ...families.map((f) => [f, f])]) {
+  for (const [value, label] of [["", `App: ${models.includes(appDefault) ? appDefault : models[0]}`], ...families.map((f) => [f, f])]) {
     const option = document.createElement("option");
     option.value = value;
     option.textContent = label;
@@ -839,7 +840,7 @@ function renderSettings() {
   const s = state.settings;
   renderBackgroundSettings();
   applyBackground();
-  markSegmented("quality", s.quality);
+  $("quality").value = s.quality;
   markSegmented("duplicate-frames", s.duplicateFrames);
   $("duplicate-row").classList.toggle("hidden", !s.useDuplicates);
   $("use-duplicates").checked = s.useDuplicates;
@@ -895,7 +896,7 @@ function fillFrameRates() {
   const select = $("frame-rate");
   const compFps = state.selection && state.selection.comp ? state.selection.comp.fps : null;
   const options = [];
-  if (compFps) options.push(["comp", `Match comp (${formatFps(compFps)} fps)`]);
+  if (compFps) options.push(["comp", `Comp: ${formatFps(compFps)} fps`]);
   for (const multiplier of MULTIPLIERS) options.push([multiplier, `${multiplier} frames`]);
   options.push(["custom", "Custom fps"]);
   select.innerHTML = "";
@@ -942,13 +943,20 @@ function renderSelection() {
   const list = $("selection");
   list.innerHTML = "";
   const layers = state.selection && state.selection.layers ? state.selection.layers : [];
-  $("layer-count").textContent = String(usableLayers().length);
-  if (!layers.length) {
-    const item = document.createElement("li");
-    item.className = "empty";
-    item.textContent = state.selection && state.selection.error ? state.selection.error : "Select layers in a composition, or comps and videos in the Project panel.";
-    list.appendChild(item);
-  }
+  // One line for the selection; a click on it opens the list of all clips.
+  const summary = $("selection-summary");
+  const usable = usableLayers().length;
+  const many = layers.length > 1;
+  let text = state.selection && state.selection.error ? state.selection.error : "Select layers or Project items";
+  if (layers.length === 1) text = layers[0].name;
+  if (many) text = `${usable} clip${usable === 1 ? "" : "s"}${usable < layers.length ? ` · ${layers.length - usable} skipped` : ""}`;
+  summary.querySelector(".name").textContent = text;
+  summary.querySelector(".kind").textContent = many ? (state.showLayers ? "Hide ▴" : "Show ▾") : layers.length ? describeKind(layers[0]) : "";
+  summary.classList.toggle("empty", !layers.length);
+  summary.classList.toggle("many", many);
+  summary.setAttribute("aria-expanded", String(many && state.showLayers));
+  summary.title = layers.length === 1 ? describeLayer(layers[0]) : layers.map((layer) => layer.name).join("\n");
+  list.classList.toggle("hidden", !many || !state.showLayers);
   for (const layer of layers) {
     const item = document.createElement("li");
     const badge = document.createElement("span");
@@ -982,7 +990,6 @@ function renderSummary() {
   $("interpolate").title = count ? parts.join(" · ") : "";
   $("controls").classList.toggle("hidden", state.busy);
   pauseBackgroundVideo();
-  $("interpolate").querySelector("span").textContent = count > 1 ? `Interpolate ${count} layers` : "Interpolate";
   $("interpolate").disabled = state.busy || !state.engine || !count;
 }
 
@@ -992,7 +999,7 @@ async function addRamp(button, duplicates) {
   try {
     const result = await evalHost(`oni_ramp(${duplicates})`);
     const skipped = result.skipped.length ? ` Skipped: ${result.skipped.join(", ")}.` : "";
-    if (result.done) setMessage(`${button.textContent} is on for ${result.done} clip${result.done > 1 ? "s" : ""}. Stretch and cut as you like.${skipped}`, "ok");
+    if (result.done) setMessage(`${button.dataset.name} is on for ${result.done} clip${result.done > 1 ? "s" : ""}.${skipped}`, "ok");
     else setMessage(skipped.trim(), "error");
   } catch (error) {
     setMessage(error.message, "error");
@@ -1378,7 +1385,7 @@ function start() {
   if (syncWithApp(state.engine)) return;
   const status = $("engine-status");
   if (state.engine) {
-    status.querySelector("b").textContent = state.engine.version ? `Oniflow ${state.engine.version}` : "Connected";
+    status.querySelector("b").textContent = state.engine.version ? state.engine.version : "Connected";
     status.title = `Connected to the Oniflow app in ${state.engine.root}`;
   } else {
     status.querySelector("b").textContent = "Not connected";
@@ -1388,7 +1395,11 @@ function start() {
   }
   $("open-app").classList.toggle("hidden", !(state.engine && state.engine.launcher));
   loadPanelSettings();
-  buildSegmented("quality", "quality");
+  $("quality").addEventListener("change", () => setSetting("quality", $("quality").value));
+  $("selection-summary").addEventListener("click", () => {
+    state.showLayers = !state.showLayers;
+    renderSelection();
+  });
   buildSegmented("duplicate-frames", "duplicateFrames");
   buildSegmented("output-mode", "outputMode");
   buildSegmented("output-format", "outputFormat");

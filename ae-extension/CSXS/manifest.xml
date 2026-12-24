@@ -33,11 +33,11 @@
           <Menu>Oniflow</Menu>
           <Geometry>
             <Size>
-              <Height>520</Height>
+              <Height>240</Height>
               <Width>300</Width>
             </Size>
             <MinSize>
-              <Height>300</Height>
+              <Height>150</Height>
               <Width>240</Width>
             </MinSize>
           </Geometry>

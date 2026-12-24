@@ -37,38 +37,30 @@
   </main>
 
   <main id="tab-interpolate" class="page">
-    <div class="head"><h2>Layers</h2><span class="count" id="layer-count">0</span></div>
-    <ul id="selection" class="selection"><li class="empty">Select layers in a composition.</li></ul>
+    <button id="selection-summary" class="picked" aria-expanded="false" aria-controls="selection"><span class="name"></span><span class="kind"></span></button>
+    <ul id="selection" class="selection hidden"></ul>
 
     <div id="controls">
-      <div class="row">
-        <label for="frame-rate">Frame rate</label>
-        <div class="inline">
-          <select id="frame-rate"></select>
-          <input id="custom-fps" class="hidden" type="text" value="60" inputmode="decimal" title="Custom frame rate">
+      <div class="cards">
+        <button id="interpolate" class="card main" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8z"/><path d="M19 3v4M17 5h4M19 17v4M17 19h4"/></svg><span>Interpolate</span></button>
+        <div id="live-tools" class="hidden">
+          <button id="smooth-remap-duplicates" class="card" data-name="Remove Duplicates + Time Remap" title="Remove Duplicates + Time Remap, without rendering: first removes the frames that anime repeats, then turns on Time Remap with smooth motion. For clips that were not interpolated yet."><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h9a1 1 0 0 1 1 1v1"/><path d="M12 14.5h5"/></svg><span>Dedupe + Remap</span></button>
+          <button id="smooth-remap" class="card" data-name="Smooth Time Remap" title="Smooth Time Remap, without rendering: turns on Time Remap with smooth motion. Then stretch, cut and curve the clip as you like."><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16h16"/><path d="M7 16c5 0 4-9 12-9"/></svg><span>Time Remap</span></button>
         </div>
       </div>
-      <div class="row">
-        <label for="model">Model</label>
-        <select id="model"></select>
+      <div class="options">
+        <select id="frame-rate" title="Interpolate: frame rate of the result"></select>
+        <input id="custom-fps" class="hidden" type="text" value="60" inputmode="decimal" title="Custom frame rate">
+        <select id="model" title="Interpolate: model"></select>
+        <select id="quality" title="Interpolate: quality"><option>Fast</option><option>Normal</option><option>Quality</option></select>
       </div>
       <div class="row hidden" id="rife-row">
         <label>RIFE</label>
         <div class="segmented" id="rife-version"></div>
       </div>
-      <div class="row">
-        <label>Quality</label>
-        <div class="segmented" id="quality" data-values="Fast,Normal,Quality"></div>
-      </div>
       <div class="row hidden" id="duplicate-row">
         <label title="Moves evenly between drawings that anime repeats for 2-3 frames">Duplicates</label>
         <div class="segmented" id="duplicate-frames" data-values="Off,Auto,Strong"></div>
-      </div>
-      <button id="interpolate" class="primary" disabled><span>Interpolate</span></button>
-      <div id="live-tools" class="hidden">
-        <h2>Without rendering</h2>
-        <button id="smooth-remap" class="ghost wide" title="Turns on Time Remap with smooth motion. Then stretch, cut and curve the clip as you like.">Smooth Time Remap</button>
-        <button id="smooth-remap-duplicates" class="ghost wide" title="First removes the frames that anime repeats, then turns on Time Remap with smooth motion. For clips that were not interpolated yet.">Remove Duplicates + Time Remap</button>
       </div>
     </div>
 
