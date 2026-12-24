@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use std::{collections::HashMap, hash::{DefaultHasher, Hash, Hasher}, sync::Mutex};
 
 /// Most frames from one drawing to the next. Held longer, it is a pause the animator wanted.
-pub const LONGEST: i32 = 4;
+pub const LONGEST: i32 = 12;
 /// Largest mean difference of any tile between repeats, 0-1.
 const SAME: f32 = 0.0022;
 const TILE: usize = 20;
@@ -159,10 +159,11 @@ pub fn is_repeat(a: &Small, b: &Small) -> bool {
 
 /// The drawings around a frame: from which frame to which frame the motion runs.
 /// `repeats(k)` tells whether frame k repeats frame k - 1; None: there is no such frame.
-pub fn drawing(frame: i32, mut repeats: impl FnMut(i32) -> Option<bool>) -> (i32, i32) {
+/// `begin` is the first frame of the cut: what was held before it does not count.
+pub fn drawing(frame: i32, begin: i32, mut repeats: impl FnMut(i32) -> Option<bool>) -> (i32, i32) {
     let single = (frame, frame + 1);
     let mut start = frame;
-    while repeats(start) == Some(true) {
+    while start > begin && repeats(start) == Some(true) {
         start -= 1;
         if frame - start >= LONGEST {
             return single;
@@ -183,16 +184,23 @@ mod tests {
     use super::*;
 
     fn runs(new: &'static [i32], last: i32) -> impl Fn(i32) -> (i32, i32) {
-        move |frame| drawing(frame, |k| (k >= 0 && k <= last).then(|| !new.contains(&k)))
+        move |frame| drawing(frame, 0, |k| (k >= 0 && k <= last).then(|| !new.contains(&k)))
     }
 
     #[test]
     fn motion_runs_from_drawing_to_drawing() {
-        let at = runs(&[0, 2, 5, 6, 16], 20);
+        let at = runs(&[0, 2, 5, 6, 21], 24);
         assert_eq!([at(0), at(1), at(2), at(4), at(5)], [(0, 2), (0, 2), (2, 5), (2, 5), (5, 6)]);
-        // Held for ten frames: a pause, every frame stays where it is.
-        assert_eq!([at(6), at(9), at(15)], [(6, 7), (9, 10), (15, 16)]);
-        assert_eq!(at(19), (19, 20));
+        // Held for fifteen frames: a pause, every frame stays where it is.
+        assert_eq!([at(6), at(9), at(20)], [(6, 7), (9, 10), (20, 21)]);
+        assert_eq!(at(23), (23, 24));
+    }
+
+    #[test]
+    fn a_cut_inside_a_held_drawing_starts_moving_at_once() {
+        let repeats = |k| Some(k != 20);
+        assert_eq!([drawing(15, 14, repeats), drawing(19, 14, repeats)], [(14, 20), (14, 20)]);
+        assert_eq!(drawing(19, 0, repeats), (19, 20));
     }
 
     /// A textured background that moves along while a box is held for two frames.

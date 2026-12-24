@@ -36,6 +36,10 @@ fn seconds(t: ae::Time) -> f64 {
     t.value as f64 / t.scale as f64
 }
 
+/// How far around the shown frame the frames are checked out when looking for repeats. Drawings
+/// held longer are rare; those frames come straight from the source when needed.
+const NEAR: i32 = 4;
+
 /// Checkout ids next to the clip frames: the layer as it is now, and only its size.
 const NOW: u32 = 100;
 const SIZE: u32 = 101;
@@ -87,6 +91,14 @@ impl Curve {
             StreamValue::OneD(v) => Ok(v / self.step),
             _ => Err(Error::Generic),
         }
+    }
+
+    /// The first clip frame of the cut, from the ends of the layer.
+    fn begin(&self) -> Result<i32, Error> {
+        let layers = aegp::suites::Layer::new()?;
+        let start = seconds(layers.layer_in_point(&self.layer, TimeMode::LayerTime)?);
+        let length = seconds(layers.layer_duration(&self.layer, TimeMode::LayerTime)?);
+        Ok(self.value(start)?.min(self.value(start + length)?).max(0.0).floor() as i32)
     }
 
     /// The layer time near `now` at which the curve passes a clip frame, if it does.
@@ -163,6 +175,7 @@ impl Drop for Direct<'_> {
 struct Plan {
     at: f64,
     first: i32,
+    begin: i32,
     found: Vec<bool>,
 }
 
@@ -182,13 +195,14 @@ fn plan(in_data: &InData, now: f64, tick: f64, skip_repeats: bool) -> Result<(Ve
     }
     let frame = at.floor() as i32;
     let (first, last) = if skip_repeats {
-        (frame - repeats::LONGEST, frame + repeats::LONGEST)
+        (frame - NEAR, frame + NEAR)
     } else {
         (frame, if at > frame as f64 { frame + 1 } else { frame })
     };
     let times = (first.max(0)..=last.min(curve.last)).map(|f| curve.time_of(f, now, tick)).collect::<Result<Vec<_>, _>>()?;
     let found = times.iter().map(Option::is_some).collect();
-    Ok((times, Plan { at, first: first.max(0), found }))
+    let begin = if skip_repeats { curve.begin().unwrap_or(0) } else { 0 };
+    Ok((times, Plan { at, first: first.max(0), begin, found }))
 }
 
 /// Shows the clip at `plan.at`: a clip frame as it is, or the picture made between two of them.
@@ -221,7 +235,7 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
     let (mut start, mut end) = (frame, frame + 1);
     if skip_repeats {
         let mut known = HashMap::new();
-        (start, end) = repeats::drawing(frame, |k| {
+        (start, end) = repeats::drawing(frame, plan.begin, |k| {
             for f in [k - 1, k] {
                 if !known.contains_key(&f) {
                     known.insert(f, pixels::small::<T>(&*layer(f).ok()??));
@@ -291,7 +305,7 @@ impl AdobePluginGlobal for Plugin {
                 let tick = in_data.time_step().unsigned_abs() as f64 / scale;
                 let skip_repeats = params.checkout(Params::RemoveDuplicates)?.as_checkbox()?.value();
                 let (times, plan) = plan(&in_data, now, tick, skip_repeats).unwrap_or_default();
-                extra.callbacks().guid_mix_in_ptr(&[plan.at, plan.first as f64])?;
+                extra.callbacks().guid_mix_in_ptr(&[plan.at, plan.first as f64, plan.begin as f64])?;
                 let mut request = extra.output_request();
                 let tick = (tick * SCALE as f64) as i32;
                 let checkout = |id: u32, at: f64, request: &_| extra.callbacks().checkout_layer(0, id as i32, request, time(at).value, tick, SCALE);

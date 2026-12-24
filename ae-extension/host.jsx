@@ -378,6 +378,24 @@ function oni_hasRamp() {
     return oni_json({ installed: false });
 }
 
+// After Effects puts the two Time Remap keyframes at the start and end of the whole file. Move them
+// to the first and last frame of the cut, unless the user already changed them.
+function oni_keysAtCut(layer, remap) {
+    var frame = layer.containingComp.frameDuration;
+    var end = layer.source.duration;
+    var from = layer.inPoint;
+    var to = layer.outPoint - frame;
+    var near = function (a, b) { return Math.abs(a - b) < frame / 2; };
+    if (remap.numKeys !== 2 || to - from < frame / 2 ||
+        !near(remap.keyTime(1), layer.startTime) || !near(remap.keyValue(1), 0) ||
+        !near(remap.keyTime(2), layer.startTime + end) || !near(remap.keyValue(2), end)) return;
+    var values = [remap.valueAtTime(from, true), remap.valueAtTime(to, true)];
+    remap.setValuesAtTimes([from, to], values);
+    for (var i = remap.numKeys; i > 0; i--) {
+        if (!near(remap.keyTime(i), from) && !near(remap.keyTime(i), to)) remap.removeKey(i);
+    }
+}
+
 // duplicates: also skip repeated frames, so the motion runs from drawing to drawing.
 // Returns "" when done, otherwise why the layer was skipped.
 function oni_rampLayer(layer, duplicates) {
@@ -385,13 +403,14 @@ function oni_rampLayer(layer, duplicates) {
     if (!source || !source.hasVideo || !(source.duration > 0) || !layer.canSetTimeRemapEnabled) return "not a video";
     if (Math.abs(layer.stretch - 100) > 0.001) return "Stretch must be 100%";
     var remap = layer.property("ADBE Time Remapping");
+    var inPoint = layer.inPoint;
+    var outPoint = layer.outPoint;
     if (!layer.timeRemapEnabled) {
-        var inPoint = layer.inPoint;
-        var outPoint = layer.outPoint;
         layer.timeRemapEnabled = true;
         layer.inPoint = inPoint;
         layer.outPoint = outPoint;
     }
+    oni_keysAtCut(layer, remap);
     // The first version of this button used an expression.
     if (remap.expression.indexOf("Oniflow Ramp") >= 0) remap.expression = "";
     layer.frameBlendingType = FrameBlendingType.NO_FRAME_BLEND;
