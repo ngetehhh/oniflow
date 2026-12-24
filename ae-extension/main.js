@@ -986,13 +986,13 @@ function renderSummary() {
   $("interpolate").disabled = state.busy || !state.engine || !count;
 }
 
-// The Oniflow Ramp effect on the selected clips, in one click: smooth Time Remap or Remove Duplicates.
-async function addRamp(button, use, name, next) {
+// Smooth Time Remap (the Oniflow Ramp effect) on the selected clips, in one click.
+async function addRamp(button, duplicates) {
   button.disabled = true;
   try {
-    const result = await evalHost(`oni_ramp("${use}")`);
+    const result = await evalHost(`oni_ramp(${duplicates})`);
     const skipped = result.skipped.length ? ` Skipped: ${result.skipped.join(", ")}.` : "";
-    if (result.done) setMessage(`${name} is on for ${result.done} clip${result.done > 1 ? "s" : ""}.${next}${skipped}`, "ok");
+    if (result.done) setMessage(`${button.textContent} is on for ${result.done} clip${result.done > 1 ? "s" : ""}. Stretch and cut as you like.${skipped}`, "ok");
     else setMessage(skipped.trim(), "error");
   } catch (error) {
     setMessage(error.message, "error");
@@ -1416,8 +1416,8 @@ function start() {
   $("open-app").addEventListener("click", openApp);
   $("reset-settings").addEventListener("click", resetPanelSettings);
   $("interpolate").addEventListener("click", interpolate);
-  $("smooth-remap").addEventListener("click", (event) => addRamp(event.currentTarget, "remap", "Smooth Time Remap", " Stretch and cut as you like."));
-  $("remove-duplicates").addEventListener("click", (event) => addRamp(event.currentTarget, "duplicates", "Remove Duplicates", ""));
+  $("smooth-remap").addEventListener("click", (event) => addRamp(event.currentTarget, false));
+  $("smooth-remap-duplicates").addEventListener("click", (event) => addRamp(event.currentTarget, true));
   evalHost("oni_hasRamp()").then((found) => $("live-tools").classList.toggle("hidden", !found.installed), () => {});
   $("cancel").addEventListener("click", cancel);
   fillFrameRates();

@@ -378,15 +378,14 @@ function oni_hasRamp() {
     return oni_json({ installed: false });
 }
 
-// The effect's settings: 1 Remove duplicates, 2 Smooth motion. The panel has a button for each;
-// one button leaves the other's setting as it is.
+// duplicates: also skip repeated frames, so the motion runs from drawing to drawing.
 // Returns "" when done, otherwise why the layer was skipped.
-function oni_rampLayer(layer, use) {
+function oni_rampLayer(layer, duplicates) {
     var source = layer instanceof AVLayer ? layer.source : null;
     if (!source || !source.hasVideo || !(source.duration > 0) || !layer.canSetTimeRemapEnabled) return "not a video";
     if (Math.abs(layer.stretch - 100) > 0.001) return "Stretch must be 100%";
     var remap = layer.property("ADBE Time Remapping");
-    if (use === "remap" && !layer.timeRemapEnabled) {
+    if (!layer.timeRemapEnabled) {
         var inPoint = layer.inPoint;
         var outPoint = layer.outPoint;
         layer.timeRemapEnabled = true;
@@ -401,27 +400,22 @@ function oni_rampLayer(layer, use) {
     for (var i = 1; i <= effects.numProperties && !effect; i++) {
         if (effects.property(i).matchName === ONI_RAMP) effect = effects.property(i);
     }
-    if (!effect) {
-        effect = effects.addProperty(ONI_RAMP);
-        effect.property(1).setValue(0);
-        effect.property(2).setValue(0);
-    }
-    effect.property(use === "remap" ? 2 : 1).setValue(1);
+    if (!effect) effect = effects.addProperty(ONI_RAMP);
+    effect.property(1).setValue(duplicates ? 1 : 0); // Remove duplicates
     if (effect.propertyIndex > 1) effect.moveTo(1); // before effects that change the picture
     return "";
 }
 
-// use: "remap" (Smooth Time Remap) or "duplicates" (Remove Duplicates)
-function oni_ramp(use) {
+function oni_ramp(duplicates) {
     var comp = oni_activeComp();
     if (!comp || !comp.selectedLayers.length) return oni_json({ error: "Select one or more clips in the timeline first." });
     var layers = comp.selectedLayers;
     var done = 0;
     var skipped = [];
-    app.beginUndoGroup(use === "remap" ? "Smooth Time Remap" : "Remove Duplicates");
+    app.beginUndoGroup("Smooth Time Remap");
     try {
         for (var i = 0; i < layers.length; i++) {
-            var reason = oni_rampLayer(layers[i], use);
+            var reason = oni_rampLayer(layers[i], duplicates);
             if (reason) skipped.push(layers[i].name + ": " + reason);
             else done++;
         }
