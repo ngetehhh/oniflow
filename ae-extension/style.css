@@ -430,8 +430,10 @@ button:focus-visible, select:focus-visible { outline: 1px solid var(--accent); o
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.message.error { border-color: rgba(251, 113, 133, 0.4); color: #fecdd3; background: rgba(76, 18, 32, 0.5); }
-.message.ok { border-color: rgba(52, 211, 153, 0.35); color: #bbf7d0; background: rgba(6, 46, 34, 0.5); }
+/* Stays in view at the bottom of a low panel; solid, because it can cover the options. */
+#message { position: sticky; bottom: 0; background: #1b2230; cursor: pointer; }
+#message.error { border-color: rgba(251, 113, 133, 0.4); color: #fecdd3; background: #3a1420; }
+#message.ok { border-color: rgba(52, 211, 153, 0.35); color: #bbf7d0; background: #0b2a22; }
 
 /* ---------- Settings ---------- */
 

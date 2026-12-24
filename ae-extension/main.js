@@ -867,10 +867,13 @@ async function browseFolder() {
 
 // ---------- UI ----------
 
+let messageTimer = 0;
+
 function setMessage(text, kind) {
   const box = $("message");
   box.textContent = text || "";
   box.className = `message ${kind || ""}${text ? "" : " hidden"}`;
+  clearTimeout(messageTimer);
 }
 
 function formatFps(fps) {
@@ -999,8 +1002,12 @@ async function addRamp(button, duplicates) {
   try {
     const result = await evalHost(`oni_ramp(${duplicates})`);
     const skipped = result.skipped.length ? ` Skipped: ${result.skipped.join(", ")}.` : "";
-    if (result.done) setMessage(`${button.dataset.name} is on for ${result.done} clip${result.done > 1 ? "s" : ""}.${skipped}`, "ok");
-    else setMessage(skipped.trim(), "error");
+    if (result.done) {
+      setMessage(`${button.dataset.name} is on for ${result.done} clip${result.done > 1 ? "s" : ""}.${skipped}`, "ok");
+      if (!skipped) messageTimer = setTimeout(setMessage, 4000);
+    } else {
+      setMessage(skipped.trim(), "error");
+    }
   } catch (error) {
     setMessage(error.message, "error");
   } finally {
@@ -1431,6 +1438,7 @@ function start() {
   $("smooth-remap-duplicates").addEventListener("click", (event) => addRamp(event.currentTarget, true));
   evalHost("oni_hasRamp()").then((found) => $("live-tools").classList.toggle("hidden", !found.installed), () => {});
   $("cancel").addEventListener("click", cancel);
+  $("message").addEventListener("click", () => setMessage());
   fillFrameRates();
   renderSettings();
   renderSummary();
