@@ -1,12 +1,13 @@
 //! After Effects pixels (alpha, red, green, blue in 8, 16 or 32 bits) to and from the network's.
 use crate::{engine::Picture, repeats::Small};
-use after_effects::Layer;
+use after_effects::{Layer, aegp::WorldType};
 use half::f16;
 use rayon::prelude::*;
 use std::sync::LazyLock;
 
 pub trait Channel: Copy + PartialEq + Send + Sync + 'static {
     const FULL: Self;
+    const WORLD: WorldType;
     fn to_half(self) -> f16;
     /// 0-1, as the network's values.
     fn to_float(self) -> f32;
@@ -20,18 +21,21 @@ static TO_16: LazyLock<Vec<u16>> = LazyLock::new(|| (0..=u16::MAX).map(|b| (f16:
 
 impl Channel for u8 {
     const FULL: u8 = 255;
+    const WORLD: WorldType = WorldType::U8;
     fn to_half(self) -> f16 { FROM_8[self as usize] }
     fn to_float(self) -> f32 { self as f32 / 255.0 }
     fn from_half(value: f16) -> u8 { TO_8[value.to_bits() as usize] }
 }
 impl Channel for u16 {
     const FULL: u16 = 32768;
+    const WORLD: WorldType = WorldType::U15;
     fn to_half(self) -> f16 { FROM_16[self as usize] }
     fn to_float(self) -> f32 { self as f32 / 32768.0 }
     fn from_half(value: f16) -> u16 { TO_16[value.to_bits() as usize] }
 }
 impl Channel for f32 {
     const FULL: f32 = 1.0;
+    const WORLD: WorldType = WorldType::F32;
     fn to_half(self) -> f16 { f16::from_f32(self) }
     fn to_float(self) -> f32 { self }
     fn from_half(value: f16) -> f32 { value.to_f32() }

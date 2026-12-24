@@ -8,6 +8,7 @@ use after_effects as ae;
 use ae::aegp::{self, LayerFlags, LayerStream, StreamValue, TimeMode};
 use engine::Engine;
 use pixels::Channel;
+use std::sync::OnceLock;
 
 #[derive(Eq, PartialEq, Hash, Clone, Copy, Debug)]
 enum Params {
@@ -22,9 +23,6 @@ ae::define_effect!(Plugin, (), Params);
 static ENGINE: Engine = Engine::new();
 
 const SCALE: u32 = 120_000;
-/// The panel's Time Remap expression shows the clip at normal speed this many seconds ahead of
-/// the layer's start, which gives the effect every clip frame.
-const FAR: f64 = 10_000.0;
 /// Closer than this to a clip frame, the frame itself is shown, untouched.
 const EXACT: f64 = 0.01;
 /// Frames that stay further apart than this belong to different shots (Oniflow's own limit).
@@ -44,6 +42,7 @@ const SIZE: u32 = 101;
 
 struct Curve {
     layer: aegp::LayerHandle,
+    source: aegp::ItemHandle,
     streams: aegp::suites::Stream,
     remapped: bool,
     /// Length of one clip frame in seconds.
@@ -76,45 +75,40 @@ impl Curve {
             return Err(Error::Generic); // a still picture
         }
         let remapped = layers.layer_flags(&layer)?.contains(LayerFlags::TIME_REMAPPING);
-        Ok(Self { layer, streams: aegp::suites::Stream::new()?, remapped, step, last, inside })
+        Ok(Self { layer, source, streams: aegp::suites::Stream::new()?, remapped, step, last, inside })
     }
 
-    /// Clip position in frames at a layer time: the user's own keys, or with the expression.
-    fn value(&self, at: f64, own_keys: bool) -> Result<f64, Error> {
+    /// Clip position in frames at a layer time.
+    fn value(&self, at: f64) -> Result<f64, Error> {
         if !self.remapped {
             return Ok(at / self.step);
         }
-        match self.streams.layer_stream_value(&self.layer, LayerStream::TimeRemap, TimeMode::LayerTime, time(at), own_keys)? {
+        match self.streams.layer_stream_value(&self.layer, LayerStream::TimeRemap, TimeMode::LayerTime, time(at), false)? {
             StreamValue::OneD(v) => Ok(v / self.step),
             _ => Err(Error::Generic),
         }
     }
 
-    /// The layer time that shows a clip frame. Without the panel's expression only frames that
-    /// the curve passes near `now` can be found.
+    /// The layer time near `now` at which the curve passes a clip frame, if it does.
     fn time_of(&self, frame: i32, now: f64, tick: f64) -> Result<Option<f64>, Error> {
         let target = frame as f64 + self.inside;
         if !self.remapped {
             return Ok(Some(target * self.step));
         }
-        let far = FAR + target * self.step;
-        if (self.value(far, false)? - target).abs() < 0.1 {
-            return Ok(Some(far));
-        }
-        let here = self.value(now, true)?;
+        let here = self.value(now)?;
         if self.inside == 0.5 && here.floor() as i32 == frame {
             return Ok(Some(now));
         }
         for direction in [1.0, -1.0] {
             let (mut a, mut at_a) = (now, here);
-            for _ in 0..240 {
+            for _ in 0..60 {
                 let b = a + direction * tick;
-                let at_b = self.value(b, true)?;
+                let at_b = self.value(b)?;
                 if (at_a < target) != (at_b < target) {
                     let (mut low, mut high) = (a, b);
                     for _ in 0..20 {
                         let middle = (low + high) / 2.0;
-                        if (self.value(middle, true)? < target) == (at_a < target) { low = middle } else { high = middle }
+                        if (self.value(middle)? < target) == (at_a < target) { low = middle } else { high = middle }
                     }
                     return Ok(Some((low + high) / 2.0));
                 }
@@ -122,6 +116,45 @@ impl Curve {
             }
         }
         Ok(None)
+    }
+}
+
+static PLUGIN: OnceLock<aegp::PluginId> = OnceLock::new();
+
+/// Clip frames the curve does not pass, rendered from the layer's source. They stay valid until
+/// this is dropped.
+struct Direct<'a> {
+    in_data: &'a InData,
+    render: aegp::suites::Render,
+    receipts: Vec<ae::sys::AEGP_FrameReceiptH>,
+}
+
+impl Direct<'_> {
+    fn frame<T: Channel>(&mut self, frame: i32) -> Result<Layer, Error> {
+        let plugin = *PLUGIN.get().ok_or(Error::Generic)?;
+        let curve = Curve::read(self.in_data)?;
+        // The source has no masks; the frames next to it would not match.
+        if frame < 0 || frame > curve.last || aegp::suites::Mask::new()?.layer_num_masks(&curve.layer)? > 0 {
+            return Err(Error::Generic);
+        }
+        let suite = aegp::suites::RenderOptions::new()?;
+        let options = suite.new_from_item(&curve.source, plugin)?;
+        suite.set_time(&options, time((frame as f64 + curve.inside) * curve.step))?;
+        suite.set_world_type(&options, T::WORLD)?;
+        suite.set_matte_mode(&options, aegp::MatteMode::PremulBlack)?;
+        let (x, y) = (self.in_data.downsample_x(), self.in_data.downsample_y());
+        suite.set_downsample_factor(&options, (x.den as i32 / x.num.max(1)) as i16, (y.den as i32 / y.num.max(1)) as i16)?;
+        let receipt = self.render.render_and_checkout_frame(&options, None::<fn() -> bool>)?;
+        self.receipts.push(receipt);
+        Layer::from_aegp_world(self.in_data, self.render.receipt_world(receipt)?)
+    }
+}
+
+impl Drop for Direct<'_> {
+    fn drop(&mut self) {
+        for receipt in self.receipts.drain(..) {
+            let _ = self.render.checkin_frame(receipt);
+        }
     }
 }
 
@@ -143,7 +176,7 @@ impl Plan {
 /// The plan, and the layer times that show its frames.
 fn plan(in_data: &InData, now: f64, tick: f64, skip_repeats: bool) -> Result<(Vec<Option<f64>>, Plan), Error> {
     let curve = Curve::read(in_data)?;
-    let mut at = curve.value(now, true)?.clamp(0.0, curve.last as f64);
+    let mut at = curve.value(now)?.clamp(0.0, curve.last as f64);
     if (at - at.round()).abs() < EXACT {
         at = at.round();
     }
@@ -159,8 +192,9 @@ fn plan(in_data: &InData, now: f64, tick: f64, skip_repeats: bool) -> Result<(Ve
 }
 
 /// Shows the clip at `plan.at`: a clip frame as it is, or the picture made between two of them.
-fn render<T: Channel>(plan: &Plan, skip_repeats: bool, callbacks: &SmartRenderCallbacks) -> Result<Result<(), String>, Error> {
+fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbacks: &SmartRenderCallbacks) -> Result<Result<(), String>, Error> {
     let frame = plan.at.floor() as i32;
+    let mut direct = Direct { in_data, render: aegp::suites::Render::new()?, receipts: Vec::new() };
     // After Effects hands out each frame once.
     let mut layers = HashMap::<i32, Option<Rc<Layer>>>::new();
     let mut layer = |frame: i32| -> Result<Option<Rc<Layer>>, Error> {
@@ -169,13 +203,13 @@ fn render<T: Channel>(plan: &Plan, skip_repeats: bool, callbacks: &SmartRenderCa
         }
         let layer = match plan.id(frame) {
             Some(id) => callbacks.checkout_layer_pixels(id)?.map(Rc::new),
-            None => None,
+            None => direct.frame::<T>(frame).ok().map(Rc::new),
         };
         layers.insert(frame, layer.clone());
         Ok(layer)
     };
     let Some(shown) = layer(frame)? else {
-        // Without the panel's expression the curve may not pass this frame: show what there is.
+        // Not a video, or a frame that could not be had: show what there is.
         return match callbacks.checkout_layer_pixels(NOW)? {
             Some(now) => match callbacks.checkout_output()? {
                 Some(mut output) => output.copy_from(&now, None, None).map(Ok),
@@ -248,6 +282,9 @@ impl AdobePluginGlobal for Plugin {
     fn handle_command(&self, command: ae::Command, in_data: InData, mut out_data: OutData, params: &mut ae::Parameters<Params>) -> Result<(), Error> {
         match command {
             ae::Command::About => out_data.set_return_msg("Oniflow Ramp 0.1\rSmooth slow motion and speed ramps.\rUses RIFE 4.6 (MIT, hzwer)."),
+            ae::Command::GlobalSetup => {
+                let _ = PLUGIN.set(aegp::suites::Utility::new()?.register_with_aegp("Oniflow Ramp")?);
+            }
             ae::Command::SmartPreRender { mut extra } => {
                 let scale = in_data.time_scale() as f64;
                 let now = in_data.current_time() as f64 / scale;
@@ -279,9 +316,9 @@ impl AdobePluginGlobal for Plugin {
                 let Some((plan, skip_repeats)) = extra.pre_render_data::<(Plan, bool)>() else { return Ok(()) };
                 let callbacks = extra.callbacks();
                 let made = match extra.bit_depth() {
-                    8 => render::<u8>(plan, *skip_repeats, &callbacks),
-                    16 => render::<u16>(plan, *skip_repeats, &callbacks),
-                    _ => render::<f32>(plan, *skip_repeats, &callbacks),
+                    8 => render::<u8>(&in_data, plan, *skip_repeats, &callbacks),
+                    16 => render::<u16>(&in_data, plan, *skip_repeats, &callbacks),
+                    _ => render::<f32>(&in_data, plan, *skip_repeats, &callbacks),
                 }?;
                 if let Err(message) = made {
                     out_data.set_error_msg(&message.chars().take(250).collect::<String>());

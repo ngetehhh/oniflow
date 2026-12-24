@@ -370,9 +370,6 @@ function oni_chooseFolder(start) {
 
 // Oniflow's own effect, which makes the pictures between the clip's frames on any Time Remap.
 var ONI_RAMP = "ONIFLOW Ramp";
-// The layer keeps its keyframes. Asked 10000 seconds ahead, the expression answers with the
-// clip at normal speed, from which the effect takes the frames it needs.
-var ONI_RAMP_EXPRESSION = "/* Oniflow Ramp */ time - startTime > 5000 ? time - startTime - 10000 : value";
 
 function oni_hasRamp() {
     for (var i = 0; i < app.effects.length; i++) {
@@ -389,7 +386,6 @@ function oni_rampLayer(layer, repeats) {
     if (!source || !source.hasVideo || !(source.duration > 0) || !layer.canSetTimeRemapEnabled) return "not a video";
     if (Math.abs(layer.stretch - 100) > 0.001) return "Stretch must be 100%";
     var remap = layer.property("ADBE Time Remapping");
-    if (layer.timeRemapEnabled && remap.expressionEnabled && remap.expression.indexOf("Oniflow Ramp") < 0) return "Time Remap has an expression";
     if (!layer.timeRemapEnabled) {
         var inPoint = layer.inPoint;
         var outPoint = layer.outPoint;
@@ -397,8 +393,8 @@ function oni_rampLayer(layer, repeats) {
         layer.inPoint = inPoint;
         layer.outPoint = outPoint;
     }
-    remap.expression = ONI_RAMP_EXPRESSION;
-    if (remap.expressionError) throw new Error(remap.expressionError);
+    // The first version of this button used an expression.
+    if (remap.expression.indexOf("Oniflow Ramp") >= 0) remap.expression = "";
     layer.frameBlendingType = FrameBlendingType.NO_FRAME_BLEND;
     var effects = layer.property("ADBE Effect Parade");
     var effect = null;
