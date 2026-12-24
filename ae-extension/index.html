@@ -41,31 +41,40 @@
     <ul id="selection" class="selection"><li class="empty">Select layers in a composition.</li></ul>
 
     <div id="controls">
-      <div class="row">
-        <label for="frame-rate">Frame rate</label>
-        <div class="inline">
-          <select id="frame-rate"></select>
-          <input id="custom-fps" class="hidden" type="text" value="60" inputmode="decimal" title="Custom frame rate">
+      <div class="segmented hidden" id="panel-mode" data-values="interpolate:Interpolate,ramp:Time Remap"></div>
+      <div id="interpolate-controls">
+        <div class="row">
+          <label for="frame-rate">Frame rate</label>
+          <div class="inline">
+            <select id="frame-rate"></select>
+            <input id="custom-fps" class="hidden" type="text" value="60" inputmode="decimal" title="Custom frame rate">
+          </div>
         </div>
+        <div class="row">
+          <label for="model">Model</label>
+          <select id="model"></select>
+        </div>
+        <div class="row hidden" id="rife-row">
+          <label>RIFE</label>
+          <div class="segmented" id="rife-version"></div>
+        </div>
+        <div class="row">
+          <label>Quality</label>
+          <div class="segmented" id="quality" data-values="Fast,Normal,Quality"></div>
+        </div>
+        <div class="row hidden" id="duplicate-row">
+          <label title="Moves evenly between drawings that anime repeats for 2-3 frames">Duplicates</label>
+          <div class="segmented" id="duplicate-frames" data-values="Off,Auto,Strong"></div>
+        </div>
+        <button id="interpolate" class="primary" disabled><span>Interpolate</span></button>
       </div>
-      <div class="row">
-        <label for="model">Model</label>
-        <select id="model"></select>
+      <div id="ramp-controls" class="hidden">
+        <div class="row">
+          <label title="Skips repeated frames, so motion runs evenly between the drawings. Auto: only on clips up to 30 fps.">Repeats</label>
+          <div class="segmented" id="ramp-repeats" data-values="Auto,On,Off"></div>
+        </div>
+        <button id="ramp" class="primary" title="Turns on Time Remap with smooth motion, without rendering first. Then stretch, cut and curve the clip as you like."><span>Smooth Time Remap</span></button>
       </div>
-      <div class="row hidden" id="rife-row">
-        <label>RIFE</label>
-        <div class="segmented" id="rife-version"></div>
-      </div>
-      <div class="row">
-        <label>Quality</label>
-        <div class="segmented" id="quality" data-values="Fast,Normal,Quality"></div>
-      </div>
-      <div class="row hidden" id="duplicate-row">
-        <label title="Moves evenly between drawings that anime repeats for 2-3 frames">Duplicates</label>
-        <div class="segmented" id="duplicate-frames" data-values="Off,Auto,Strong"></div>
-      </div>
-      <button id="interpolate" class="primary" disabled><span>Interpolate</span></button>
-      <button id="ramp" class="ghost wide hidden" title="Turns on Time Remap with smooth motion, without rendering first. Then stretch, cut and curve the clip as you like.">Smooth Time Remap</button>
     </div>
 
     <section class="job hidden" id="job">

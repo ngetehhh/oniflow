@@ -60,15 +60,18 @@ impl Curve {
         let layers = aegp::suites::Layer::new()?;
         let layer = aegp::suites::PFInterface::new()?.effect_layer(in_data.effect_ref())?;
         let source = layers.layer_source_item(&layer)?;
+        let items = aegp::suites::Item::new()?;
+        // Asking for the comp of any other item makes After Effects show an error on screen.
         let comps = aegp::suites::Comp::new()?;
-        let (step, inside) = match comps.comp_from_item(&source) {
-            Ok(Some(comp)) => (seconds(comps.comp_frame_duration(&comp)?), 0.01),
-            _ => {
+        let comp = if items.item_type(&source)? == aegp::ItemType::Comp { comps.comp_from_item(&source)? } else { None };
+        let (step, inside) = match comp {
+            Some(comp) => (seconds(comps.comp_frame_duration(&comp)?), 0.01),
+            None => {
                 let clip = aegp::suites::Footage::new()?.footage_interpretation(&source, false)?;
                 (1.0 / if clip.conform_fpsF > 0.0 { clip.conform_fpsF } else { clip.native_fpsF }, 0.5)
             }
         };
-        let last = (seconds(aegp::suites::Item::new()?.item_duration(&source)?) / step).round() as i32 - 1;
+        let last = (seconds(items.item_duration(&source)?) / step).round() as i32 - 1;
         if !step.is_finite() || last < 1 {
             return Err(Error::Generic); // a still picture
         }

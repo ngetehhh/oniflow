@@ -24,6 +24,8 @@ const DEFAULT_PANEL_SETTINGS = {
   rifeVersion: "", // last RIFE version picked, used again when RIFE is chosen
   customFps: "60",
   quality: "",
+  panelMode: "interpolate", // interpolate | ramp; each has its own settings
+  rampRepeats: "Auto", // Auto | On | Off
   useDuplicates: false, // off: the Duplicates row is hidden and nothing is removed
   duplicateFrames: "Off", // Off | Auto | Strong
   outputMode: "project",
@@ -46,6 +48,7 @@ const RUNNING = ["preparing", "rendering", "loading", "interpolating", "placing"
 const $ = (id) => document.getElementById(id);
 const state = {
   engine: null,
+  hasRamp: false, // the Oniflow Ramp effect is installed in After Effects
   settings: { ...DEFAULT_PANEL_SETTINGS },
   selection: null,
   selectionText: "",
@@ -839,6 +842,12 @@ function renderSettings() {
   const s = state.settings;
   renderBackgroundSettings();
   applyBackground();
+  const ramp = state.hasRamp && s.panelMode === "ramp";
+  $("panel-mode").classList.toggle("hidden", !state.hasRamp);
+  $("interpolate-controls").classList.toggle("hidden", ramp);
+  $("ramp-controls").classList.toggle("hidden", !ramp);
+  markSegmented("panel-mode", s.panelMode);
+  markSegmented("ramp-repeats", s.rampRepeats);
   markSegmented("quality", s.quality);
   markSegmented("duplicate-frames", s.duplicateFrames);
   $("duplicate-row").classList.toggle("hidden", !s.useDuplicates);
@@ -990,7 +999,7 @@ function renderSummary() {
 async function addRamp() {
   $("ramp").disabled = true;
   try {
-    const result = await evalHost("oni_ramp()");
+    const result = await evalHost(`oni_ramp(${JSON.stringify(state.settings.rampRepeats)})`);
     const skipped = result.skipped.length ? ` Skipped: ${result.skipped.join(", ")}.` : "";
     if (result.done) setMessage(`Smooth Time Remap is on for ${result.done} clip${result.done > 1 ? "s" : ""}. Stretch and cut as you like.${skipped}`, "ok");
     else setMessage(skipped.trim(), "error");
@@ -1388,6 +1397,8 @@ function start() {
   }
   $("open-app").classList.toggle("hidden", !(state.engine && state.engine.launcher));
   loadPanelSettings();
+  buildSegmented("panel-mode", "panelMode");
+  buildSegmented("ramp-repeats", "rampRepeats");
   buildSegmented("quality", "quality");
   buildSegmented("duplicate-frames", "duplicateFrames");
   buildSegmented("output-mode", "outputMode");
@@ -1417,7 +1428,10 @@ function start() {
   $("reset-settings").addEventListener("click", resetPanelSettings);
   $("interpolate").addEventListener("click", interpolate);
   $("ramp").addEventListener("click", addRamp);
-  evalHost("oni_hasRamp()").then((found) => $("ramp").classList.toggle("hidden", !found.installed), () => {});
+  evalHost("oni_hasRamp()").then((found) => {
+    state.hasRamp = found.installed;
+    renderSettings();
+  }, () => {});
   $("cancel").addEventListener("click", cancel);
   fillFrameRates();
   renderSettings();

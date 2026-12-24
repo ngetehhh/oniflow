@@ -381,8 +381,10 @@ function oni_hasRamp() {
     return oni_json({ installed: false });
 }
 
+// repeats: "On", "Off", or "Auto" to skip repeated frames on clips at their drawn frame rate.
+// Those hold each drawing for 2-3 frames; faster clips were made smooth already.
 // Returns "" when done, otherwise why the layer was skipped.
-function oni_rampLayer(layer) {
+function oni_rampLayer(layer, repeats) {
     var source = layer instanceof AVLayer ? layer.source : null;
     if (!source || !source.hasVideo || !(source.duration > 0) || !layer.canSetTimeRemapEnabled) return "not a video";
     if (Math.abs(layer.stretch - 100) > 0.001) return "Stretch must be 100%";
@@ -399,17 +401,17 @@ function oni_rampLayer(layer) {
     if (remap.expressionError) throw new Error(remap.expressionError);
     layer.frameBlendingType = FrameBlendingType.NO_FRAME_BLEND;
     var effects = layer.property("ADBE Effect Parade");
-    for (var i = 1; i <= effects.numProperties; i++) {
-        if (effects.property(i).matchName === ONI_RAMP) return "";
+    var effect = null;
+    for (var i = 1; i <= effects.numProperties && !effect; i++) {
+        if (effects.property(i).matchName === ONI_RAMP) effect = effects.property(i);
     }
-    var effect = effects.addProperty(ONI_RAMP);
-    // Clips at their drawn frame rate hold each drawing for 2-3 frames; faster ones were made smooth already.
-    effect.property(1).setValue(source.frameRate <= 30 ? 1 : 0);
+    if (!effect) effect = effects.addProperty(ONI_RAMP);
+    effect.property(1).setValue(repeats === "On" || (repeats !== "Off" && source.frameRate <= 30) ? 1 : 0);
     if (effect.propertyIndex > 1) effect.moveTo(1); // before effects that change the picture
     return "";
 }
 
-function oni_ramp() {
+function oni_ramp(repeats) {
     var comp = oni_activeComp();
     if (!comp || !comp.selectedLayers.length) return oni_json({ error: "Select one or more clips in the timeline first." });
     var layers = comp.selectedLayers;
@@ -418,7 +420,7 @@ function oni_ramp() {
     app.beginUndoGroup("Oniflow Ramp");
     try {
         for (var i = 0; i < layers.length; i++) {
-            var reason = oni_rampLayer(layers[i]);
+            var reason = oni_rampLayer(layers[i], repeats);
             if (reason) skipped.push(layers[i].name + ": " + reason);
             else done++;
         }
