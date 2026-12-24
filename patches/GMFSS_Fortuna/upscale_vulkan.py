@@ -1,7 +1,9 @@
 """Enlarge a video 2x or 4x with Real-ESRGAN's anime video model, on any Vulkan graphics card.
 
-Runs realesrgan-ncnn-vulkan (upscale-vulkan folder), which works on folders of images, so the
-video goes through it in chunks as in rife_vulkan.py. Kept free of PyTorch for the same reason.
+NVIDIA cards run the model in PyTorch (model/upscale_cuda.py), which is much faster. All others,
+and videos that fail there, use realesrgan-ncnn-vulkan (upscale-vulkan folder), which works on
+folders of images, so the video goes through it in chunks as in rife_vulkan.py. This
+file must work without PyTorch: PCs that only run RIFE Vulkan do not have it installed.
 """
 import argparse
 import shutil
@@ -70,6 +72,37 @@ def match_colors(image, original):
     return cv2.add(image, difference, dtype=cv2.CV_8U)
 
 
+def process_with_cuda(args, fps, total, width, height):
+    """The whole video through PyTorch on an NVIDIA card. False when that is not possible or fails,
+    which can leave an incomplete video behind."""
+    try:
+        from model.upscale_cuda import enlarge_video, pick_card
+    except (ImportError, OSError):
+        return False
+    done = 0
+
+    def on_frame():
+        nonlocal done
+        done += 1
+        if done % 4 == 0 or done == total:
+            print(f"VFI_UPSCALE {min(done, total)} {total}", flush=True)
+
+    try:
+        if not pick_card():
+            return False
+        writer = open_video_writer(args.output, fps, width, height, cv2.VideoWriter_fourcc(*"mp4v"), args.video)
+        try:
+            enlarge_video(read_video(args.video), writer.write, FOLDER / "models", f"{MODEL}-x{args.factor}",
+                          args.factor, height // args.factor, width // args.factor, on_frame)
+        finally:
+            writer.release()
+        return True
+    except Exception as exc:
+        reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        print(f"VFI_NOTICE upscaling with the slower Vulkan program instead: {reason}", flush=True)
+        return False
+
+
 def process_video(args):
     capture = cv2.VideoCapture(args.video)
     fps = capture.get(cv2.CAP_PROP_FPS)
@@ -78,6 +111,8 @@ def process_video(args):
     height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) * args.factor
     capture.release()
     print(f"{args.video}: {total} frames, upscaling {args.factor}x to {width}x{height}", flush=True)
+    if args.gpu == "auto" and process_with_cuda(args, fps, total, width, height):
+        return
     chunk = max(IMAGE_THREADS, CHUNK_BYTES // (width * height * 3))
     reader = iter(read_video(args.video))
     writer = open_video_writer(args.output, fps, width, height, cv2.VideoWriter_fourcc(*"mp4v"), args.video)

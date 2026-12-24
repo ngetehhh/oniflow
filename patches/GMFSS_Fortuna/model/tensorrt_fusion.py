@@ -1,4 +1,4 @@
-"""Runs the GMFSS fusion network with NVIDIA TensorRT, about twice as fast as PyTorch.
+"""Runs the GMFSS fusion network and the upscaler with NVIDIA TensorRT, about twice as fast as PyTorch.
 
 Used when the app passes the folder with the downloaded TensorRT files in ONIFLOW_TENSORRT.
 TensorRT prepares the network once for every video size; the result is saved next to the files.
@@ -17,7 +17,7 @@ import torch.nn as nn
 
 FOLDER_VARIABLE = "ONIFLOW_TENSORRT"
 BUILD = "10.15.1.29-1"  # TensorRT and network version; saved networks of another one are not reused
-MAX_SAVED = 12
+MAX_SAVED = 24  # two for each video size that is also upscaled
 # Rounding leaves about 0.0003 between the two; a wrong network is far above this.
 MAX_DIFFERENCE = 0.002
 
@@ -145,7 +145,7 @@ class _Engine:
 
 
 class TensorRTFusion:
-    """Called like the fusion network it replaces."""
+    """Called like the network it replaces."""
 
     def __init__(self, model, folder):
         self.model, self.folder = model, Path(folder)
@@ -227,12 +227,12 @@ class TensorRTFusion:
             return self.model(*inputs)
 
 
-def accelerate(model):
-    """Hands the fusion network of a loaded GMFSS model to TensorRT when the app asks for it."""
+def accelerate(model, name="fusionnet"):
+    """Hands a network of a loaded model to TensorRT when the app asks for it."""
     folder = os.environ.get(FOLDER_VARIABLE)
     if not folder:
         return
     try:
-        model.fusionnet = TensorRTFusion(model.fusionnet, folder)
+        setattr(model, name, TensorRTFusion(getattr(model, name), folder))
     except Exception as exc:
         print(f"VFI_NOTICE TensorRT is not used: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}", flush=True)

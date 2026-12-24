@@ -7,6 +7,7 @@ import hashlib
 import inspect
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 
@@ -230,7 +231,7 @@ class ProductTests(unittest.TestCase):
         for name in ("inference_video.py", "engine_video.py", "rife_vulkan.py", "upscale_vulkan.py", "model/softsplat.py",
                      "model/softsplat_select.py", "model/RIFE_infer.py", "model/GMFSS_infer_u.py",
                      "model/gmflow/gmflow.py", "model/gmflow/matching.py", "model/gmflow/transformer.py",
-                     "model/gmflow/utils.py", "model/tensorrt_fusion.py"):
+                     "model/gmflow/utils.py", "model/tensorrt_fusion.py", "model/upscale_cuda.py"):
             tracked = ROOT / "patches" / "GMFSS_Fortuna" / name
             self.assertEqual(tracked.read_bytes(), (backend / name).read_bytes(), name)
         self.assertIn("weights_only=True", union)
@@ -904,6 +905,57 @@ class UpscaleTests(unittest.TestCase):
         result = upscale_vulkan.match_colors(cv2.add(enlarged, np.full_like(enlarged, 4)), original).astype(int)
         self.assertLess(abs(result.mean() - original.mean()), 0.3)
         self.assertGreater((result[::4, ::4].mean() - result[1::4, 1::4].mean()), 18)
+
+    def _run_upscaler(self, cuda_module):
+        """Upscale a made-up video of three frames with a stand-in for model.upscale_cuda (None: no PyTorch)."""
+        with patch.object(sys, "path", [str(ROOT / "patches" / "GMFSS_Fortuna"), *sys.path]):
+            try:
+                import cv2
+                import numpy as np
+                import upscale_vulkan
+            except ImportError as exc:
+                self.skipTest(f"engine packages are not installed here: {exc}")
+        frames = [np.full((36, 64, 3), 40 * index, np.uint8) for index in range(1, 4)]
+        written = []
+
+        def program(source, target, count, args, on_image):
+            target.mkdir(parents=True)
+            for path in source.iterdir():
+                cv2.imwrite(str(target / path.name), np.repeat(np.repeat(cv2.imread(str(path)), 2, 0), 2, 1))
+
+        def writer(*_args):
+            written.clear()  # a new writer starts the file again
+            return SimpleNamespace(write=lambda image: written.append(int(image.mean())), release=lambda: None)
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(sys.modules, {"model": SimpleNamespace(), "model.upscale_cuda": cuda_module}), \
+                patch.object(upscale_vulkan, "read_video", side_effect=lambda _path: iter(frames)), \
+                patch.object(upscale_vulkan, "open_video_writer", side_effect=writer), \
+                patch.object(upscale_vulkan, "enlarge", side_effect=program) as vulkan, \
+                patch.object(upscale_vulkan.cv2, "VideoCapture") as capture, patch("builtins.print"):
+            capture.return_value.get.side_effect = {
+                cv2.CAP_PROP_FPS: 24.0, cv2.CAP_PROP_FRAME_COUNT: 3,
+                cv2.CAP_PROP_FRAME_WIDTH: 64, cv2.CAP_PROP_FRAME_HEIGHT: 36}.get
+            upscale_vulkan.process_video(upscale_vulkan.parser.parse_args(
+                ["--video", "in.mp4", "--output", str(Path(folder) / "out.mp4")]))
+        return written, vulkan.called
+
+    def test_upscale_uses_the_nvidia_card_when_it_can(self):
+        def enlarge_video(frames, write, *_args):
+            for frame in frames:
+                write(frame)
+
+        nvidia = SimpleNamespace(pick_card=lambda: True, enlarge_video=enlarge_video)
+        self.assertEqual(self._run_upscaler(nvidia), ([40, 80, 120], False))
+
+    def test_upscale_falls_back_to_vulkan_with_every_frame(self):
+        def breaks_halfway(frames, write, *_args):
+            write(next(frames))
+            raise RuntimeError("CUDA out of memory")
+
+        for module in (None, SimpleNamespace(pick_card=lambda: False, enlarge_video=None),
+                       SimpleNamespace(pick_card=lambda: True, enlarge_video=breaks_halfway)):
+            self.assertEqual(self._run_upscaler(module), ([40, 80, 120], True))
 
     def test_off_changes_nothing(self):
         video = Path("silent.mp4")

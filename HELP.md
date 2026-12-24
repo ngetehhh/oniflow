@@ -29,12 +29,13 @@ Settings > Performance > TensorRT makes GMFSS faster on NVIDIA GeForce GTX 16-se
 most of all with high multipliers such as 8x. The picture stays the same.
 
 - Oniflow checks your card and downloads only the files it needs from NVIDIA, 330 to 500 MB.
-- The first video of every size takes about 10 seconds longer to start.
+- The first video of every size takes about 10 seconds longer to start, and 6 more when it is upscaled.
 - If TensorRT cannot be used for a video, for example without enough free VRAM, Oniflow works as it does without it.
 
 ## Upscale
 
 Enlarges the finished video 2x or 4x. It works on every new frame, so it adds a lot of time.
+It is fastest on NVIDIA cards, more so with TensorRT on.
 The largest result is 8192 pixels a side.
 
 ## Speed Ramps in After Effects
