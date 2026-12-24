@@ -404,23 +404,65 @@ function oni_keysAtCut(layer, remap) {
     }
 }
 
+// Turn Time Remap on and open it in the timeline. After Effects only opens it when it is turned on
+// (the command behind the U key closes it when it is already open), so a layer that has it already
+// gets it again, with the same keyframes. With the user's own expression it stays as it is.
+function oni_showTimeRemap(layer) {
+    var remap = layer.property("ADBE Time Remapping");
+    var before = layer.timeRemapEnabled;
+    // The first version of this button used an expression.
+    if (before && remap.expression.indexOf("Oniflow Ramp") >= 0) remap.expression = "";
+    if (before && remap.expression) return;
+    var inPoint = layer.inPoint;
+    var outPoint = layer.outPoint;
+    var times = [];
+    var values = [];
+    var shapes = [];
+    for (var i = 1; before && i <= remap.numKeys; i++) {
+        times.push(remap.keyTime(i));
+        values.push(remap.keyValue(i));
+        shapes.push({
+            easeIn: remap.keyInTemporalEase(i),
+            easeOut: remap.keyOutTemporalEase(i),
+            typeIn: remap.keyInInterpolationType(i),
+            typeOut: remap.keyOutInterpolationType(i),
+            continuous: remap.keyTemporalContinuous(i),
+            auto: remap.keyTemporalAutoBezier(i),
+            label: remap.keyLabel ? remap.keyLabel(i) : 0
+        });
+    }
+    if (before) layer.timeRemapEnabled = false;
+    layer.timeRemapEnabled = true;
+    layer.inPoint = inPoint;
+    layer.outPoint = outPoint;
+    if (!before) return;
+    remap = layer.property("ADBE Time Remapping");
+    remap.setValuesAtTimes(times, values);
+    for (var n = remap.numKeys; n > 0; n--) {
+        var kept = false;
+        for (var t = 0; t < times.length; t++) kept = kept || Math.abs(times[t] - remap.keyTime(n)) < 0.0001;
+        if (!kept) remap.removeKey(n);
+    }
+    for (var k = 1; k <= shapes.length; k++) {
+        var shape = shapes[k - 1];
+        remap.setTemporalEaseAtKey(k, shape.easeIn, shape.easeOut);
+        remap.setInterpolationTypeAtKey(k, shape.typeIn, shape.typeOut);
+        if (shape.typeIn === KeyframeInterpolationType.BEZIER && shape.typeOut === KeyframeInterpolationType.BEZIER) {
+            remap.setTemporalContinuousAtKey(k, shape.continuous);
+            remap.setTemporalAutoBezierAtKey(k, shape.auto);
+        }
+        if (shape.label) remap.setLabelAtKey(k, shape.label);
+    }
+}
+
 // duplicates: also skip repeated frames, so the motion runs from drawing to drawing.
 // Returns "" when done, otherwise why the layer was skipped.
 function oni_rampLayer(layer, duplicates) {
     var source = layer instanceof AVLayer ? layer.source : null;
     if (!source || !source.hasVideo || !(source.duration > 0) || !layer.canSetTimeRemapEnabled) return "not a video";
     if (Math.abs(layer.stretch - 100) > 0.001) return "Stretch must be 100%";
-    var remap = layer.property("ADBE Time Remapping");
-    var inPoint = layer.inPoint;
-    var outPoint = layer.outPoint;
-    if (!layer.timeRemapEnabled) {
-        layer.timeRemapEnabled = true;
-        layer.inPoint = inPoint;
-        layer.outPoint = outPoint;
-    }
-    oni_keysAtCut(layer, remap);
-    // The first version of this button used an expression.
-    if (remap.expression.indexOf("Oniflow Ramp") >= 0) remap.expression = "";
+    oni_showTimeRemap(layer);
+    oni_keysAtCut(layer, layer.property("ADBE Time Remapping"));
     layer.frameBlendingType = FrameBlendingType.NO_FRAME_BLEND;
     var effects = layer.property("ADBE Effect Parade");
     var effect = null;
@@ -439,9 +481,15 @@ function oni_ramp(duplicates) {
     var layers = comp.selectedLayers;
     var done = 0;
     var skipped = [];
+    // After Effects opens Time Remap in the timeline only for a layer selected alone.
+    var select = function (on) {
+        for (var k = 0; k < layers.length; k++) layers[k].selected = on;
+    };
     app.beginUndoGroup("Smooth Time Remap");
     try {
         for (var i = 0; i < layers.length; i++) {
+            select(false);
+            layers[i].selected = true;
             var reason = oni_rampLayer(layers[i], duplicates);
             if (reason) skipped.push(layers[i].name + ": " + reason);
             else done++;
@@ -450,6 +498,7 @@ function oni_ramp(duplicates) {
     } catch (error) {
         return oni_json({ error: "Oniflow Ramp could not be added: " + error.toString() + " Press Ctrl+Z to undo." });
     } finally {
+        select(true);
         app.endUndoGroup();
     }
 }
