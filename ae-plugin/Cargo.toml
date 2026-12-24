@@ -1,0 +1,21 @@
+[package]
+name = "oniflow-ramp"
+version = "0.1.0"
+edition = "2024"
+description = "Oniflow Ramp: smooth slow motion and speed ramps for After Effects"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+after-effects = { git = "https://github.com/virtualritz/after-effects", rev = "c2eb866" }
+half = "2"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "half", "api-24"] }
+rayon = "1"
+
+[build-dependencies]
+pipl = { git = "https://github.com/virtualritz/after-effects", rev = "c2eb866" }
+
+[profile.release]
+lto = "thin"

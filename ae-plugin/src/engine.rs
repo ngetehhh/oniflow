@@ -1,0 +1,117 @@
+//! RIFE 4.6 on the graphics card through DirectML, so it runs on NVIDIA, AMD and Intel.
+use half::f16;
+use ort::{environment::Environment, ep::{DirectML, directml::PerformancePreference}, session::Session, value::TensorRef};
+use rayon::prelude::*;
+use std::{ffi::c_void, path::PathBuf, sync::Mutex};
+
+/// A picture as the network wants it: red, green and blue apart, sides multiples of 32.
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    data: Vec<f16>,
+}
+
+fn padded(n: usize) -> usize {
+    n.max(64).next_multiple_of(32)
+}
+
+impl Picture {
+    /// `row(y, line)` fills three lines (red, green, blue) of `width` values.
+    pub fn new(width: usize, height: usize, row: impl Fn(usize, [&mut [f16]; 3]) + Sync) -> Self {
+        let (w, h) = (padded(width), padded(height));
+        let mut data = vec![f16::ZERO; w * h * 3];
+        let (red, rest) = data.split_at_mut(w * h);
+        let (green, blue) = rest.split_at_mut(w * h);
+        red.par_chunks_mut(w).zip(green.par_chunks_mut(w)).zip(blue.par_chunks_mut(w)).enumerate().for_each(|(y, ((r, g), b))| {
+            row(y.min(height - 1), [&mut r[..width], &mut g[..width], &mut b[..width]]);
+            for line in [r, g, b] {
+                let last = line[width - 1];
+                line[width..].fill(last);
+            }
+        });
+        Self { width, height, data }
+    }
+}
+
+struct Loaded {
+    environment: Environment,
+    /// One per picture size, the most recent last.
+    sessions: Vec<(usize, usize, Session)>,
+}
+
+pub struct Engine(Mutex<Option<Loaded>>);
+
+unsafe extern "system" {
+    fn GetModuleHandleExW(flags: u32, address: *const c_void, module: *mut *mut c_void) -> i32;
+    fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, size: u32) -> u32;
+}
+
+/// The folder this plug-in was loaded from; the model and runtime lie next to it.
+fn folder() -> PathBuf {
+    let mut module = std::ptr::null_mut();
+    let mut name = [0u16; 1024];
+    // 4 | 2: find the module by an address inside it, without keeping it loaded.
+    let length = unsafe {
+        GetModuleHandleExW(6, folder as *const c_void, &mut module);
+        GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32)
+    };
+    let mut path = PathBuf::from(String::from_utf16_lossy(&name[..length as usize]));
+    path.pop();
+    path
+}
+
+type Failure = Box<dyn std::error::Error>;
+
+impl Engine {
+    pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// Makes the picture at `time` (0..1) between two frames and hands it to `take` as three
+    /// planes with this line length. `take` also gets how far apart the frames stayed.
+    pub fn between(&self, first: &Picture, second: &Picture, time: f32, take: impl FnOnce([&[f16]; 3], usize, f32)) -> Result<(), Failure> {
+        let (w, h) = (padded(first.width), padded(first.height));
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            let environment = ort::init_from(folder().join("onnxruntime.dll"))?.with_telemetry(false).build()?;
+            *guard = Some(Loaded { environment, sessions: Vec::new() });
+        }
+        let loaded = guard.as_mut().unwrap();
+        match loaded.sessions.iter().position(|s| (s.0, s.1) == (w, h)) {
+            Some(at) => {
+                let session = loaded.sessions.remove(at);
+                loaded.sessions.push(session);
+            }
+            None => {
+                if loaded.sessions.len() == 3 {
+                    loaded.sessions.remove(0);
+                }
+                let session = Session::builder(&loaded.environment)?
+                    .with_dimension_override("height", h as i64)?
+                    .with_dimension_override("width", w as i64)?
+                    .with_memory_pattern(false)?
+                    .with_parallel_execution(false)?
+                    .with_execution_providers([DirectML::default()
+                        .with_performance_preference(PerformancePreference::HighPerformance)
+                        .build()
+                        .error_on_failure()])?
+                    .commit_from_file(folder().join("rife46.onnx"))?;
+                loaded.sessions.push((w, h, session));
+            }
+        }
+        let session = &mut loaded.sessions.last_mut().unwrap().2;
+        let time = [time];
+        let shape = [1, 3, h, w];
+        let made = session.run(ort::inputs![
+            "first" => TensorRef::from_array_view((shape, &first.data[..]))?,
+            "second" => TensorRef::from_array_view((shape, &second.data[..]))?,
+            "time" => TensorRef::from_array_view(([1usize, 1, 1, 1], &time[..]))?
+        ])?;
+        let (_, picture) = made["between"].try_extract_tensor::<f16>()?;
+        let (_, rest) = made["rest"].try_extract_tensor::<f32>()?;
+        let (red, others) = picture.split_at(w * h);
+        let (green, blue) = others.split_at(w * h);
+        take([red, green, blue], w, rest[0]);
+        Ok(())
+    }
+}
