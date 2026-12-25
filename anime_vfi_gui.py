@@ -1456,6 +1456,9 @@ def pipeline_script() -> Path:
 
 def engine_environment() -> dict[str, str]:
     environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    # AMD only: on the first run its library times every way to do a convolution. This family is
+    # never the fastest and took most of that time (RX 9060 XT: 107 s, 32 s without it).
+    environment["MIOPEN_DEBUG_CONV_DIRECT"] = "0"
     environment.pop("ONIFLOW_TENSORRT", None)
     if load_settings()["tensorrt"] and tensorrt_ready():
         environment["ONIFLOW_TENSORRT"] = str(TENSORRT_DIR)  # read by model/tensorrt_fusion.py
