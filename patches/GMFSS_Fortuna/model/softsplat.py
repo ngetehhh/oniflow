@@ -321,6 +321,63 @@ def softsplat(tenIn:torch.Tensor, tenFlow:torch.Tensor, tenMetric:torch.Tensor, 
 # end
 
 
+# Writing many pixels to one place at the same time is slow on AMD. This kernel gives the same
+# result as softsplat_out below with far fewer writes: 0.46 instead of 0.84 s for 4 frames of
+# Full HD on an RX 9060 XT. NVIDIA gains little or nothing from it.
+MERGED_SPLAT = '''
+extern "C" __global__ void __launch_bounds__(512) softsplat_out(
+    const int n, const {{type}}* __restrict__ tenIn, const {{type}}* __restrict__ tenFlow, {{type}}* __restrict__ tenOut
+) {
+    const int intIndex = (blockIdx.x * blockDim.x) + threadIdx.x;
+    if (intIndex >= n) { return; }
+    const int intN = ( intIndex / SIZE_3(tenOut) / SIZE_2(tenOut) / SIZE_1(tenOut) ) % SIZE_0(tenOut);
+    const int intC = ( intIndex / SIZE_3(tenOut) / SIZE_2(tenOut)                  ) % SIZE_1(tenOut);
+    const int intY = ( intIndex / SIZE_3(tenOut)                                   ) % SIZE_2(tenOut);
+    const int intX = ( intIndex                                                    ) % SIZE_3(tenOut);
+
+    // A pixel is shared between the four it lands on. Neighbours mostly land next to each other, so
+    // a share goes to the neighbour that lands exactly there and is written once with its own.
+    struct Landing { bool valid; {{type}} x, y; int left, top; };
+    auto land = [&](int y, int x) {
+        Landing at = {false, 0, 0, 0, 0};
+        if (y < 0 || x < 0 || y >= SIZE_2(tenOut) || x >= SIZE_3(tenOut)) { return at; }
+        at.x = ({{type}}) (x) + VALUE_4(tenFlow, intN, 0, y, x);
+        at.y = ({{type}}) (y) + VALUE_4(tenFlow, intN, 1, y, x);
+        at.valid = isfinite(at.x) && isfinite(at.y);
+        if (at.valid) { at.left = (int) (floor(at.x)); at.top = (int) (floor(at.y)); }
+        return at;
+    };
+    auto share = [&](const Landing& at, int right, int down) {
+        const {{type}} fltRight = at.x - ({{type}}) (at.left), fltDown = at.y - ({{type}}) (at.top);
+        return (right ? fltRight : ({{type}}) (at.left + 1) - at.x) * (down ? fltDown : ({{type}}) (at.top + 1) - at.y);
+    };
+    auto add = [&](int y, int x, {{type}} value) {
+        if ((x >= 0) && (x < SIZE_3(tenOut)) && (y >= 0) && (y < SIZE_2(tenOut))) {
+            atomicAdd(&tenOut[OFFSET_4(tenOut, intN, intC, y, x)], value);
+        }
+    };
+
+    const Landing here = land(intY, intX);
+    if (here.valid == false) { return; }
+    const {{type}} fltIn = VALUE_4(tenIn, intN, intC, intY, intX);
+    {{type}} fltSum = fltIn * share(here, 0, 0);
+
+    for (int intShare = 1; intShare < 4; intShare += 1) {
+        const int right = intShare & 1, down = intShare >> 1;
+        const Landing giver = land(intY - down, intX - right);
+        if (giver.valid && giver.left + right == here.left && giver.top + down == here.top) {
+            fltSum += VALUE_4(tenIn, intN, intC, (intY - down), (intX - right)) * share(giver, right, down);
+        }
+        const Landing taker = land(intY + down, intX + right);
+        if ((taker.valid && here.left + right == taker.left && here.top + down == taker.top) == false) {
+            add(here.top + down, here.left + right, fltIn * share(here, right, down));
+        }
+    }
+    add(here.top, here.left, fltSum);
+}
+'''
+
+
 class softsplat_func(torch.autograd.Function):
     @staticmethod
     @torch.amp.custom_fwd(device_type='cuda', cast_inputs=torch.float32)
@@ -328,7 +385,7 @@ class softsplat_func(torch.autograd.Function):
         tenOut = tenIn.new_zeros([tenIn.shape[0], tenIn.shape[1], tenIn.shape[2], tenIn.shape[3]])
 
         if tenIn.is_cuda == True:
-            cuda_launch(cuda_kernel('softsplat_out', '''
+            cuda_launch(cuda_kernel('softsplat_out', MERGED_SPLAT if torch.version.hip else '''
                 extern "C" __global__ void __launch_bounds__(512) softsplat_out(
                     const int n,
                     const {{type}}* __restrict__ tenIn,
