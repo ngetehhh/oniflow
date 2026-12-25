@@ -27,7 +27,7 @@ const SCALE: u32 = 120_000;
 /// Closer than this to a clip frame, the frame itself is shown, untouched.
 const EXACT: f64 = 0.01;
 /// Frames whose lines match less than this belong to different shots.
-const SCENE_CUT: f32 = 0.44;
+const SCENE_CUT: f32 = 0.435;
 
 fn time(seconds: f64) -> ae::Time {
     ae::Time { value: (seconds * SCALE as f64).round() as i32, scale: SCALE }
@@ -372,7 +372,7 @@ impl AdobePluginGlobal for Plugin {
 
     fn handle_command(&self, command: ae::Command, in_data: InData, mut out_data: OutData, params: &mut ae::Parameters<Params>) -> Result<(), Error> {
         match command {
-            ae::Command::About => out_data.set_return_msg("Oniflow Ramp 0.1\rSmooth slow motion and speed ramps.\rUses RIFE 4.6 (MIT, hzwer)."),
+            ae::Command::About => out_data.set_return_msg("Oniflow Ramp 0.1\rSmooth slow motion and speed ramps.\rUses RIFE 4.25 (MIT, hzwer)."),
             ae::Command::GlobalSetup => {
                 let _ = PLUGIN.set(aegp::suites::Utility::new()?.register_with_aegp("Oniflow Ramp")?);
             }

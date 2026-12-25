@@ -1,10 +1,10 @@
-//! RIFE 4.6 on the graphics card through DirectML, so it runs on NVIDIA, AMD and Intel.
+//! RIFE 4.25 on the graphics card through DirectML, so it runs on NVIDIA, AMD and Intel.
 use half::f16;
 use ort::{environment::Environment, ep::{DirectML, directml::PerformancePreference}, session::Session, value::TensorRef};
 use rayon::prelude::*;
 use std::{ffi::c_void, path::PathBuf, sync::Mutex};
 
-/// A picture as the network wants it: red, green and blue apart, sides multiples of 32.
+/// A picture as the network wants it: red, green and blue apart, sides multiples of 64.
 pub struct Picture {
     pub width: usize,
     pub height: usize,
@@ -12,7 +12,7 @@ pub struct Picture {
 }
 
 fn padded(n: usize) -> usize {
-    n.max(64).next_multiple_of(32)
+    n.max(64).next_multiple_of(64)
 }
 
 impl Picture {
@@ -99,7 +99,7 @@ impl Engine {
                         .with_performance_preference(PerformancePreference::HighPerformance)
                         .build()
                         .error_on_failure()])?
-                    .commit_from_file(folder().join(if kind.2 { "between-blur.onnx" } else { "between.onnx" }))?;
+                    .commit_from_file(folder().join(if kind.2 { "rife425-blur.onnx" } else { "rife425.onnx" }))?;
                 loaded.sessions.push((kind, session));
             }
         }

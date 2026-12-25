@@ -1,8 +1,8 @@
-"""Export RIFE 4.6 (MIT, hzwer) for the After Effects plug-in: python export_model.py <engine folder> <out folder>
-Writes between.onnx and between-blur.onnx, which also adds motion blur along the same movement.
+"""Export RIFE 4.25 (MIT, hzwer) for the After Effects plug-in: python export_model.py <engine folder> <out folder>
+Writes rife425.onnx and rife425-blur.onnx, which also adds motion blur along the same movement.
 
 Half precision inside; the sampling positions stay in full precision, because half precision
-would round them to about half a pixel. Input and output: 1x3xHxW, H and W multiples of 32.
+would round them to about half a pixel. Input and output: 1x3xHxW, H and W multiples of 64.
 """
 import sys
 
@@ -12,7 +12,7 @@ import torch.nn.functional as F
 sys.path.insert(0, sys.argv[1])
 from model.RIFE_infer import _load_architecture
 
-FOLDER = sys.argv[1] + "/train_log_rife46"
+FOLDER = sys.argv[1] + "/train_log_rife425"
 module = _load_architecture(FOLDER)
 
 
@@ -90,6 +90,7 @@ def motion_blur(picture, motion):
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 LONGEST_BLUR = 160
 SAMPLES = 12
+MIDDLE = 0.3
 
 
 class Between(torch.nn.Module):
@@ -104,17 +105,33 @@ class Between(torch.nn.Module):
         t = t.to(first.dtype) * torch.ones_like(first[:, :1])
         x = torch.cat((first, second), 1)
         # The network repeats a tensor time over the picture; hand it over already full size.
-        flows, mask, _ = self.net(x, OneTime(t))
-        # The network's own positions are uneven in time: with 1 pixel between the frames it went
-        # from 0.20 at t = 0.4 to 0.68 at t = 0.5, which shows as small jumps in slow motion.
-        # So only its movement from frame to frame counts, cut at exactly this time.
+        # Close to either frame it sticks to that frame (at t = 0.1 nothing had moved yet), so it is
+        # asked for a time in the middle and what it finds is followed from there to the frame.
         t = t.float()
-        motion = flows[3][:, 2:4].float() - flows[3][:, :2].float()
-        first, second = warp(first, -t * motion), warp(second, (1 - t) * motion)
+        asked = t.clamp(MIDDLE, 1 - MIDDLE)
+        flows, mask, _ = self.net(x, OneTime(asked.to(x.dtype)), [16, 8, 4, 2, 1])
+        gone, left = t / asked, (1 - t) / (1 - asked)
+        flow = flows[-1].float()
+        motion = flow[:, 2:4] - flow[:, :2]
+        far = length(motion)
+        # The network's own positions are uneven in time: with 1 pixel between the frames it went
+        # from 0.20 at t = 0.4 to 0.68 at t = 0.5, which shows as small jumps in slow motion. So
+        # there only its movement from frame to frame counts, cut at exactly this time. Near large
+        # movement its own positions are needed: the straight line leaves smears where something
+        # gets covered.
+        most = F.max_pool2d(F.max_pool2d(far, 16), 5, 1, 2)
+        own = F.interpolate((most / 4 - 1).clamp(0, 1), size=far.shape[2:], mode="bilinear", align_corners=False)
+        line = torch.cat((-t * motion, (1 - t) * motion), 1)
+        flow = torch.cat((flow[:, :2] * gone, flow[:, 2:4] * left), 1)
+        flow = line + (flow - line) * own
+        first, second = warp(first, flow[:, :2]), warp(second, flow[:, 2:4])
         # Its choice between the two frames matters where something gets covered. Below 1 to 3 pixels
         # there is nothing to choose, and mixing by time keeps the position exact.
-        large = ((motion.pow(2).sum(1, keepdim=True) + 1e-6).sqrt() * 0.5 - 0.5).clamp(0, 1)
-        share = mask.float() * large + (1 - t) * (1 - large)
+        large = torch.maximum((far * 0.5 - 0.5).clamp(0, 1), own)
+        # From there on the nearer frame takes over; halfway to it, it is on its own.
+        gone, left = (gone * 2 - 1).clamp(0, 1), (left * 2 - 1).clamp(0, 1)
+        chosen = (torch.sigmoid(mask.float()) * gone + 1 - gone) * left
+        share = chosen * large + (1 - t) * (1 - large)
         between = first.float() * share + second.float() * (1 - share)
         if self.blur:
             # While many clip frames pass, the movement comes from frames far apart (between two
@@ -146,7 +163,7 @@ if __name__ == "__main__":
     a = torch.rand(1, 3, 256, 320, device=DEVICE).half()
     axes = {n: {2: "height", 3: "width"} for n in ("first", "second", "middle", "between")}
     one = lambda value: torch.full((1, 1, 1, 1), value, device=DEVICE)
-    for name, blur in (("between.onnx", False), ("between-blur.onnx", True)):
+    for name, blur in (("rife425.onnx", False), ("rife425-blur.onnx", True)):
         net = Between(blur).eval().to(DEVICE).half()
         with torch.no_grad():
             torch.onnx.export(net, (a, a.flip(3), one(0.3)) + ((one(0.5), a, one(0.1), one(1.0)) if blur else ()), f"{sys.argv[2]}/{name}",
