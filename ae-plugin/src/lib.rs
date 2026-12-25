@@ -181,21 +181,24 @@ struct Wanted {
     blur: f64,
 }
 
-/// Where the curve is, and which clip frames were checked out for it: `first + id`, where `found`.
+/// Where the curve is, and which clip frames were checked out for it.
 #[derive(Clone, Default)]
 struct Plan {
     at: f64,
-    first: i32,
+    /// The clip frame that is shown when none is made.
+    shown: i32,
     begin: i32,
-    found: Vec<bool>,
+    /// The checkout id of a frame is its place here.
+    frames: Vec<Option<i32>>,
     /// Clip frames that pass while the shutter is open.
     shutter: f64,
+    /// The first and last of them, when they are not next to each other.
+    passing: Option<(i32, i32)>,
 }
 
 impl Plan {
     fn id(&self, frame: i32) -> Option<u32> {
-        let id = usize::try_from(frame - self.first).ok()?;
-        self.found.get(id)?.then_some(id as u32)
+        self.frames.iter().position(|f| *f == Some(frame)).map(|id| id as u32)
     }
 }
 
@@ -207,23 +210,41 @@ fn plan(in_data: &InData, now: f64, tick: f64, wanted: Wanted) -> Result<(Vec<Op
         at = at.round();
     }
     let frame = at.floor() as i32;
-    let passed = if wanted.blur > 0.0 { (curve.value(now + tick / 2.0)? - curve.value(now - tick / 2.0)?).abs() } else { 0.0 };
-    // Where the curve stands still, nothing moves and nothing is smeared.
-    let shutter = if passed > 1e-4 { passed * wanted.blur } else { 0.0 };
+    let (mut shutter, mut passing) = (0.0, None);
+    if wanted.blur > 0.0 {
+        let half = tick * wanted.blur / 2.0;
+        let ends = [curve.value(now - half)?, curve.value(now + half)?].map(|v| v.clamp(0.0, curve.last as f64));
+        let (low, high) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+        // Where the curve stands still, nothing moves and nothing is smeared.
+        if high - low > 1e-4 {
+            shutter = high - low;
+            let (a, b) = (low.round().min(at.round()) as i32, high.round().max(at.round()) as i32);
+            passing = (b - a > 1).then_some((a, b));
+        }
+    }
+    let shown = if passing.is_some() && !wanted.skip_repeats { at.round() as i32 } else { frame };
     let (first, last) = if wanted.skip_repeats {
         (frame - NEAR, frame + NEAR)
+    } else if passing.is_some() {
+        (shown, shown)
     } else {
         (frame, if at > frame as f64 || shutter > 0.0 { frame + 1 } else { frame })
     };
-    let times = (first.max(0)..=last.min(curve.last)).map(|f| curve.time_of(f, now, tick)).collect::<Result<Vec<_>, _>>()?;
-    let found = times.iter().map(Option::is_some).collect();
+    let mut near: Vec<i32> = (first.max(0)..=last.min(curve.last)).collect();
+    for f in passing.iter().flat_map(|p| [p.0, p.1]) {
+        if !near.contains(&f) {
+            near.push(f);
+        }
+    }
+    let times = near.iter().map(|f| curve.time_of(*f, now, tick)).collect::<Result<Vec<_>, _>>()?;
+    let frames = near.iter().zip(&times).map(|(f, t)| t.map(|_| *f)).collect();
     let begin = if wanted.skip_repeats { curve.begin().unwrap_or(0) } else { 0 };
-    Ok((times, Plan { at, first: first.max(0), begin, found, shutter }))
+    Ok((times, Plan { at, shown, begin, frames, shutter, passing }))
 }
 
 /// Shows the clip at `plan.at`: a clip frame as it is, or the picture made between two of them.
 fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbacks: &SmartRenderCallbacks) -> Result<Result<(), String>, Error> {
-    let frame = plan.at.floor() as i32;
+    let frame = plan.shown;
     let mut direct = Direct { in_data, render: aegp::suites::Render::new()?, receipts: Vec::new() };
     // After Effects hands out each frame once.
     let mut layers = HashMap::<i32, Option<Rc<Layer>>>::new();
@@ -260,11 +281,20 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
             Some(repeats::is_repeat(&known[&(k - 1)], &known[&k]))
         });
     }
+    let mut middle = None;
+    if let Some((a, b)) = plan.passing.filter(|_| !skip_repeats || plan.shutter > (end - start) as f64) {
+        let nearest = if skip_repeats && plan.at - start as f64 > end as f64 - plan.at { end } else if skip_repeats { start } else { frame };
+        middle = layer(nearest)?.map(|l| (l, (nearest as f64 - plan.at) / (b - a) as f64));
+        if middle.is_some() {
+            (start, end) = (a, b);
+        }
+    }
     let mut between = (plan.at - start as f64) / (end - start) as f64;
     let shutter = plan.shutter / (end - start) as f64;
     let mut pair = if between > 0.0 || shutter > 0.0 { layer(start)?.zip(layer(end)?) } else { None };
     if pair.is_none() && between == 0.0 && shutter > 0.0 && frame > 0 {
         // The last clip frame moves on as it came.
+        middle = None;
         between = 1.0;
         pair = layer(frame - 1)?.zip(Some(shown.clone()));
     }
@@ -274,7 +304,7 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
     let mut made = Ok(false);
     if let Some((first, second)) = pair {
         if size(&first) == size(&second) && size(&first) == size(&output) {
-            made = make::<T>(&first, &second, &mut output, between, shutter);
+            made = make::<T>(&first, &second, &mut output, between, shutter, middle.as_ref().map(|(l, shift)| (&**l, *shift)));
         }
     }
     if made != Ok(true) {
@@ -284,13 +314,14 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
 }
 
 /// Returns false when the frames belong to different shots, between which there is no picture.
-fn make<T: Channel>(first: &Layer, second: &Layer, output: &mut Layer, between: f64, shutter: f64) -> Result<bool, String> {
+fn make<T: Channel>(first: &Layer, second: &Layer, output: &mut Layer, between: f64, shutter: f64, middle: Option<(&Layer, f64)>) -> Result<bool, String> {
     // Returns whether the two frames belong to different shots.
     let run = |alpha: bool, output: &mut Layer| {
         let (a, b) = (pixels::read::<T>(first, alpha), pixels::read::<T>(second, alpha));
+        let middle = middle.map(|(layer, shift)| (pixels::read::<T>(layer, alpha), shift as f32));
         let mut cut = false;
         ENGINE
-            .between(&a, &b, between as f32, shutter as f32, |planes, stride, rest| {
+            .between(&a, &b, between as f32, shutter as f32, middle.as_ref().map(|(p, shift)| (p, *shift)), |planes, stride, rest| {
                 cut = !alpha && rest >= SCENE_CUT;
                 if !cut {
                     pixels::write::<T>(output, planes, stride, alpha);
@@ -302,7 +333,7 @@ fn make<T: Channel>(first: &Layer, second: &Layer, output: &mut Layer, between: 
     if run(false, output)? {
         return Ok(false);
     }
-    if !pixels::is_solid::<T>(first) || !pixels::is_solid::<T>(second) {
+    if [Some(first), Some(second), middle.map(|m| m.0)].into_iter().flatten().any(|l| !pixels::is_solid::<T>(l)) {
         run(true, output)?;
     }
     Ok(true)
@@ -339,12 +370,12 @@ impl AdobePluginGlobal for Plugin {
                     blur: params.checkout(Params::MotionBlur)?.as_float_slider()?.value(),
                 };
                 let (times, plan) = plan(&in_data, now, tick, wanted).unwrap_or_default();
-                extra.callbacks().guid_mix_in_ptr(&[plan.at, plan.first as f64, plan.begin as f64, plan.shutter])?;
+                extra.callbacks().guid_mix_in_ptr(&[plan.at, plan.shown as f64, plan.begin as f64, plan.shutter])?;
                 let mut request = extra.output_request();
                 let tick = (tick * SCALE as f64) as i32;
                 let checkout = |id: u32, at: f64, request: &_| extra.callbacks().checkout_layer(0, id as i32, request, time(at).value, tick, SCALE);
                 // The network needs the whole picture, also when only a part is asked for.
-                let shown = plan.id(plan.at.floor() as i32).and_then(|id| times[id as usize]);
+                let shown = plan.id(plan.shown).and_then(|id| times[id as usize]);
                 let whole = checkout(SIZE, shown.unwrap_or(now), &request)?.max_result_rect;
                 request.rect = whole;
                 if shown.is_none() {

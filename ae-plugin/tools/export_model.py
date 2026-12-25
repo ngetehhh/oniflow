@@ -1,5 +1,5 @@
 """Export RIFE 4.6 (MIT, hzwer) for the After Effects plug-in: python export_model.py <engine folder> <out folder>
-Writes rife46.onnx and rife46-blur.onnx, which also adds motion blur along the same movement.
+Writes rife46.onnx and rife46-motion.onnx, which also adds motion blur along the same movement.
 
 Half precision inside; the sampling positions stay in full precision, because half precision
 would round them to about half a pixel. Input and output: 1x3xHxW, H and W multiples of 32.
@@ -100,7 +100,7 @@ class Between(torch.nn.Module):
         state = torch.load(FOLDER + "/flownet.pkl", map_location="cpu", weights_only=True)
         self.net.load_state_dict({k.replace("module.", ""): v for k, v in state.items()}, strict=False)
 
-    def forward(self, first, second, t, shutter=None):
+    def forward(self, first, second, t, shutter=None, middle=None, shift=None, ready=None):
         t = t.to(first.dtype) * torch.ones_like(first[:, :1])
         x = torch.cat((first, second), 1)
         # The network repeats a tensor time over the picture; hand it over already full size.
@@ -117,6 +117,9 @@ class Between(torch.nn.Module):
         share = mask.float() * large + (1 - t) * (1 - large)
         between = first.float() * share + second.float() * (1 - share)
         if self.blur:
+            # While many clip frames pass, the movement comes from frames far apart (between two
+            # neighbours it is too small to measure) and the picture from the clip frame `middle`.
+            between = torch.where(ready > 0.5, warp(middle, motion * shift.float()).float(), between)
             between = motion_blur(between, motion * shutter.float())
         # How far apart the frames still are once moved to the same moment: large at a scene cut.
         small = lambda image: F.interpolate(image.float(), scale_factor=0.5, mode="bilinear", align_corners=False)
@@ -134,11 +137,12 @@ class OneTime(torch.Tensor):
 
 if __name__ == "__main__":
     a = torch.rand(1, 3, 256, 320, device=DEVICE).half()
-    axes = {n: {2: "height", 3: "width"} for n in ("first", "second", "between")}
+    axes = {n: {2: "height", 3: "width"} for n in ("first", "second", "middle", "between")}
     one = lambda value: torch.full((1, 1, 1, 1), value, device=DEVICE)
-    for name, blur in (("rife46.onnx", False), ("rife46-blur.onnx", True)):
+    for name, blur in (("rife46.onnx", False), ("rife46-motion.onnx", True)):
         net = Between(blur).eval().to(DEVICE).half()
         with torch.no_grad():
-            torch.onnx.export(net, (a, a.flip(3), one(0.3)) + ((one(0.5),) if blur else ()), f"{sys.argv[2]}/{name}",
-                              opset_version=17, input_names=["first", "second", "time"] + ["shutter"] * blur,
-                              output_names=["between", "rest"], dynamic_axes=axes, dynamo=False)
+            torch.onnx.export(net, (a, a.flip(3), one(0.3)) + ((one(0.5), a, one(0.1), one(1.0)) if blur else ()), f"{sys.argv[2]}/{name}",
+                              opset_version=17, input_names=["first", "second", "time"] + ["shutter", "middle", "shift", "ready"] * blur,
+                              output_names=["between", "rest"],
+                              dynamic_axes={n: a for n, a in axes.items() if blur or n != "middle"}, dynamo=False)

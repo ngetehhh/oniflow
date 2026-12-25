@@ -68,9 +68,11 @@ impl Engine {
     }
 
     /// Makes the picture at `time` (0..1) between two frames, smeared by `shutter` times the
-    /// movement from the first to the second, and hands it to `take` as three
+    /// movement from the first to the second. With `middle`, a clip frame between them and how far
+    /// it still has to move (0..1), that is the picture and the two only give
+    /// the movement. Hands it to `take` as three
     /// planes with this line length. `take` also gets how far apart the frames stayed.
-    pub fn between(&self, first: &Picture, second: &Picture, time: f32, shutter: f32, take: impl FnOnce([&[f16]; 3], usize, f32)) -> Result<(), Failure> {
+    pub fn between(&self, first: &Picture, second: &Picture, time: f32, shutter: f32, middle: Option<(&Picture, f32)>, take: impl FnOnce([&[f16]; 3], usize, f32)) -> Result<(), Failure> {
         let (w, h) = (padded(first.width), padded(first.height));
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
@@ -97,12 +99,13 @@ impl Engine {
                         .with_performance_preference(PerformancePreference::HighPerformance)
                         .build()
                         .error_on_failure()])?
-                    .commit_from_file(folder().join(if kind.2 { "rife46-blur.onnx" } else { "rife46.onnx" }))?;
+                    .commit_from_file(folder().join(if kind.2 { "rife46-motion.onnx" } else { "rife46.onnx" }))?;
                 loaded.sessions.push((kind, session));
             }
         }
         let session = &mut loaded.sessions.last_mut().unwrap().1;
-        let (time, shutter) = ([time], [shutter]);
+        let (ready, (middle, shift)) = (middle.is_some(), middle.unwrap_or((first, 0.0)));
+        let (time, shutter, shift, ready) = ([time], [shutter], [shift], [ready as u8 as f32]);
         let shape = [1, 3, h, w];
         let mut inputs = ort::inputs![
             "first" => TensorRef::from_array_view((shape, &first.data[..]))?,
@@ -110,7 +113,10 @@ impl Engine {
             "time" => TensorRef::from_array_view(([1usize, 1, 1, 1], &time[..]))?
         ];
         if kind.2 {
-            inputs.push(("shutter".into(), TensorRef::from_array_view(([1usize, 1, 1, 1], &shutter[..]))?.into()));
+            inputs.push(("middle".into(), TensorRef::from_array_view((shape, &middle.data[..]))?.into()));
+            for (name, value) in [("shutter", &shutter), ("shift", &shift), ("ready", &ready)] {
+                inputs.push((name.into(), TensorRef::from_array_view(([1usize, 1, 1, 1], &value[..]))?.into()));
+            }
         }
         let made = session.run(inputs)?;
         let (_, picture) = made["between"].try_extract_tensor::<f16>()?;
