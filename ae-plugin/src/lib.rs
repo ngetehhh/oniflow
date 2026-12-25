@@ -5,7 +5,7 @@ mod pixels;
 mod repeats;
 
 use after_effects as ae;
-use ae::aegp::{self, LayerFlags, LayerStream, StreamValue, TimeMode};
+use ae::{AsPtr, aegp::{self, LayerFlags, LayerStream, TimeMode}, sys};
 use engine::Engine;
 use pixels::Channel;
 use std::sync::OnceLock;
@@ -45,10 +45,54 @@ const NEAR: i32 = 4;
 const NOW: u32 = 100;
 const SIZE: u32 = 101;
 
+/// AEGP Stream Suite 5. The bindings ask for version 6, which After Effects 2021 does not have.
+struct Streams {
+    basic: *const sys::SPBasicSuite,
+    suite: *const sys::AEGP_StreamSuite5,
+}
+
+impl Streams {
+    fn new(in_data: &InData) -> Result<Self, Error> {
+        let basic = in_data.pica_basic_suite_ptr() as *const sys::SPBasicSuite;
+        let mut suite = std::ptr::null();
+        unsafe {
+            let acquire = (*basic).AcquireSuite.ok_or(Error::MissingSuite)?;
+            if acquire(sys::kAEGPStreamSuite.as_ptr().cast(), sys::kAEGPStreamSuiteVersion5 as i32, &mut suite) != 0 || suite.is_null() {
+                return Err(Error::MissingSuite);
+            }
+        }
+        Ok(Self { basic, suite: suite.cast() })
+    }
+
+    /// The layer's Time Remap in seconds at a layer time.
+    fn time_remap(&self, layer: &aegp::LayerHandle, at: ae::Time) -> Result<f64, Error> {
+        let at = sys::A_Time { value: at.value, scale: at.scale };
+        let mut value = std::mem::MaybeUninit::<sys::AEGP_StreamVal2>::zeroed();
+        let mut kind = 0;
+        unsafe {
+            let read = (*self.suite).AEGP_GetLayerStreamValue.ok_or(Error::MissingSuite)?;
+            match read(layer.as_ptr(), LayerStream::TimeRemap.into(), TimeMode::LayerTime.into(), &at, 0, value.as_mut_ptr(), &mut kind) {
+                0 if kind as i64 == sys::AEGP_StreamType_OneD as i64 => Ok(value.assume_init().one_d),
+                _ => Err(Error::Generic),
+            }
+        }
+    }
+}
+
+impl Drop for Streams {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(release) = (*self.basic).ReleaseSuite {
+                release(sys::kAEGPStreamSuite.as_ptr().cast(), sys::kAEGPStreamSuiteVersion5 as i32);
+            }
+        }
+    }
+}
+
 struct Curve {
     layer: aegp::LayerHandle,
     source: aegp::ItemHandle,
-    streams: aegp::suites::Stream,
+    streams: Streams,
     remapped: bool,
     /// Length of one clip frame in seconds.
     step: f64,
@@ -80,7 +124,7 @@ impl Curve {
             return Err(Error::Generic); // a still picture
         }
         let remapped = layers.layer_flags(&layer)?.contains(LayerFlags::TIME_REMAPPING);
-        Ok(Self { layer, source, streams: aegp::suites::Stream::new()?, remapped, step, last, inside })
+        Ok(Self { layer, source, streams: Streams::new(in_data)?, remapped, step, last, inside })
     }
 
     /// Clip position in frames at a layer time.
@@ -88,10 +132,7 @@ impl Curve {
         if !self.remapped {
             return Ok(at / self.step);
         }
-        match self.streams.layer_stream_value(&self.layer, LayerStream::TimeRemap, TimeMode::LayerTime, time(at), false)? {
-            StreamValue::OneD(v) => Ok(v / self.step),
-            _ => Err(Error::Generic),
-        }
+        Ok(self.streams.time_remap(&self.layer, time(at))? / self.step)
     }
 
     /// Clip position in frames where the cut begins, from the ends of the layer.
@@ -141,7 +182,7 @@ static PLUGIN: OnceLock<aegp::PluginId> = OnceLock::new();
 struct Direct<'a> {
     in_data: &'a InData,
     render: aegp::suites::Render,
-    receipts: Vec<ae::sys::AEGP_FrameReceiptH>,
+    receipts: Vec<sys::AEGP_FrameReceiptH>,
 }
 
 impl Direct<'_> {
@@ -421,5 +462,32 @@ impl AdobePluginGlobal for Plugin {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// After Effects 2021 and older only know this way to ask a file which effect it holds.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn PluginDataEntryFunction(
+    plugin: sys::PF_PluginDataPtr,
+    register: Option<unsafe extern "C" fn(sys::PF_PluginDataPtr, *const u8, *const u8, *const u8, *const u8, i32, i32, i32, i32) -> sys::PF_Err>,
+    _suites: *const sys::SPBasicSuite,
+    _host: *const std::ffi::c_char,
+    _host_version: *const std::ffi::c_char,
+) -> sys::PF_Err {
+    let Some(register) = register else { return sys::PF_Err_INVALID_CALLBACK as sys::PF_Err };
+    let number = |text: &str| text.parse().unwrap_or(0);
+    unsafe {
+        register(
+            plugin,
+            concat!(env!("PIPL_NAME"), "\0").as_ptr(),
+            concat!(env!("PIPL_MATCH_NAME"), "\0").as_ptr(),
+            concat!(env!("PIPL_CATEGORY"), "\0").as_ptr(),
+            concat!(env!("PIPL_ENTRYPOINT"), "\0").as_ptr(),
+            number(env!("PIPL_KIND")),
+            number(env!("PIPL_AE_SPEC_VER_MAJOR")),
+            number(env!("PIPL_AE_SPEC_VER_MINOR")),
+            8, // AE_Reserved_Info
+        )
     }
 }

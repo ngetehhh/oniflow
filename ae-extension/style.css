@@ -546,3 +546,17 @@ button.back:hover { color: #fff; border-color: var(--line-hover); }
 .hidden { display: none !important; }
 
 @media (max-width: 270px) { .segmented button { padding: 0; font-size: 9px; } }
+
+/* After Effects 2021: its browser knows neither inset nor gap between flex items. */
+@supports not (inset: 0) {
+  #backdrop, #backdrop-media, #backdrop-dim, .swatch.custom input { top: 0; right: 0; bottom: 0; left: 0; }
+  header > * + * { margin-left: 6px; }
+  .link > * + * { margin-left: 4px; }
+  .row > * + *, .cards > * + *, #live-tools > * + *, .path-row > * + * { margin-left: 5px; }
+  .segmented > * + *, .options > * + *, button.back > * + * { margin-left: 2px; }
+  .selection li > * + *, .queue li > * + * { margin-left: 6px; }
+  .picked > * + *, .job-head > * + *, .page-head > * + *, .toggle > * + *, .slider > * + *, .missing-row > * + * { margin-left: 8px; }
+  .stats > * + * { margin-left: 9px; }
+  button.card > * + * { margin-top: 3px; }
+  .swatch { margin: 0 5px 5px 0; }
+}

@@ -8,6 +8,14 @@ const path = require("path");
 const childProcess = require("child_process");
 const crypto = require("crypto");
 
+// fs.rmSync({ recursive, force }), which After Effects 2021 does not have yet.
+function removePath(target) {
+  if (!fs.existsSync(target)) return;
+  if (!fs.lstatSync(target).isDirectory()) return fs.unlinkSync(target);
+  fs.readdirSync(target).forEach((name) => removePath(path.join(target, name)));
+  fs.rmdirSync(target);
+}
+
 const INSTALL_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B12F8238-E924-4FE2-AC37-01F10A000001}_is1";
 const LOCATION_FILE = "oniflow-location.json";
 const DOWNLOAD_URL = "https://github.com/ngetehhh/oniflow/releases";
@@ -719,7 +727,7 @@ function bake(file) {
   state.bake = { key, process: child };
   child.on("close", (code) => {
     if (state.bake && state.bake.process === child) state.bake = null;
-    if (code !== 0) return fs.rmSync(partial, { force: true });
+    if (code !== 0) return removePath(partial);
     fs.renameSync(partial, target);
     removeOldBakes(target);
     applyBackground();
@@ -729,7 +737,7 @@ function bake(file) {
 function removeOldBakes(keep) {
   for (const name of fs.readdirSync(BAKE_FOLDER)) {
     const file = path.join(BAKE_FOLDER, name);
-    if (file !== keep && !name.endsWith(".part.webm")) fs.rmSync(file, { force: true });
+    if (file !== keep && !name.endsWith(".part.webm")) removePath(file);
   }
 }
 
@@ -989,7 +997,7 @@ function targetText() {
 
 function renderSummary() {
   const count = usableLayers().length;
-  const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, state.settings.backend || $("model").selectedOptions[0]?.textContent || "", state.settings.quality];
+  const parts = [`${count} layer${count > 1 ? "s" : ""} → ${targetText()}`, state.settings.backend || ($("model").selectedOptions[0] || {}).textContent || "", state.settings.quality];
   $("interpolate").title = count ? parts.join(" · ") : "";
   $("controls").classList.toggle("hidden", state.busy);
   pauseBackgroundVideo();
@@ -1281,7 +1289,7 @@ async function interpolateLayer(item, folder) {
     }
     setItem(item, "done");
   } finally {
-    fs.rmSync(workFolder, { recursive: true, force: true });
+    removePath(workFolder);
   }
 }
 

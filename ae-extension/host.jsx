@@ -372,12 +372,13 @@ function oni_chooseFolder(start) {
 var ONI_RAMP = "ONIFLOW Ramp";
 
 function oni_hasRamp() {
-    for (var i = 0; i < app.effects.length; i++) {
-        if (app.effects[i].matchName === ONI_RAMP) return oni_json({ installed: true });
+    var effects = app.effects; // each read builds the whole list, 0.1 s with 1400 effects
+    for (var i = 0; i < effects.length; i++) {
+        if (effects[i].matchName === ONI_RAMP) return oni_json({ installed: true });
     }
     // The versions the effect was tested in (AE_EFFECT_VERSIONS in the app).
     var version = parseInt(app.version, 10);
-    return oni_json({ installed: false, possible: version >= 24 && version <= 26 });
+    return oni_json({ installed: false, possible: version === 18 || (version >= 24 && version <= 26) });
 }
 
 // Put Time Remap keyframes at the first and last visible frame of the cut. After Effects puts them
