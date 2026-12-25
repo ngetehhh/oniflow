@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -12,6 +13,19 @@ import anime_vfi as MODULE
 
 
 class CoreTests(unittest.TestCase):
+    def test_short_jobs_skip_the_slow_starting_amd_library(self):
+        def chosen(*clips):
+            MODULE.choose_amd_library([
+                (MODULE.VideoInfo(w, h, 24, frames / 24, frames, "h264", "yuv420p", False, False), scale)
+                for w, h, frames, scale in clips])
+            return os.environ.get("ROCBLAS_USE_HIPBLASLT"), os.environ.get("TORCH_BLAS_PREFER_HIPBLASLT")
+
+        with patch.dict(os.environ):
+            self.assertEqual(chosen((1920, 1080, 24, 1.0)), ("0", "0"))
+            self.assertEqual(chosen((1920, 1080, 240, 1.0)), (None, None))
+            self.assertEqual(chosen((3840, 2160, 40, 0.5)), ("0", "0"))
+            self.assertEqual(chosen(*[(1920, 1080, 24, 1.0)] * 3), (None, None))
+
     def test_parse_rate(self):
         self.assertAlmostEqual(MODULE.parse_rate("24000/1001"), 23.976023976, places=6)
 

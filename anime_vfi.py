@@ -135,6 +135,19 @@ def require_tool(name: str) -> str:
     return path
 
 
+def choose_amd_library(clips: list[tuple[VideoInfo, float]]) -> None:
+    """Pick the matrix library for the next engine start. Only AMD's PyTorch reads these settings.
+
+    hipBLASLt takes about 8 s to start on an RX 9060 XT, but then saves 0.16 s per Full HD source
+    frame, so it pays off after about 48 of them. Shorter jobs run without it.
+    """
+    work = sum(info.frame_count * info.width * info.height * scale**2 for info, scale in clips)
+    for name in ("TORCH_BLAS_PREFER_HIPBLASLT", "ROCBLAS_USE_HIPBLASLT"):
+        os.environ.pop(name, None)
+        if work <= 40 * 1920 * 1080:
+            os.environ[name] = "0"
+
+
 def parse_rate(value: str) -> float:
     try:
         return float(Fraction(value))
@@ -733,6 +746,7 @@ def interpolate_gmfss(
     if throttle_ms > 0:
         options.extend(["--throttle-ms", str(throttle_ms)])
     command.extend(options)
+    choose_amd_library([(info, scale)])
     try:
         run_command(command, cwd=cwd)
     except subprocess.CalledProcessError as exc:
@@ -891,6 +905,7 @@ def interpolate_gmfss_batch(
         validate_engine_command(command, cwd)
         manifest_path.write_text(json.dumps(batch_items, indent=2), encoding="utf-8")
         print("VFI_STAGE interpolate", flush=True)
+        choose_amd_library([(clip[3], item["scale"]) for clip, item in zip(prepared, batch_items)])
 
         def finish(index: int) -> None:
             input_path, output_path, silent_video, info = prepared[index]
