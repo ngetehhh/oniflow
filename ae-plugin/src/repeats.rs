@@ -78,8 +78,10 @@ fn soften(from: &[f32], w: usize, h: usize) -> Vec<f32> {
 }
 
 /// Mean difference to `b` after moving `a`; large differences count as one size, so that a
-/// character does not outweigh the background. Skips the edges, where nothing moves in.
-fn cost(a: &[f32], b: &[f32], w: usize, h: usize, (dx, dy): (f32, f32), every: usize) -> f32 {
+/// character does not outweigh the background. Looks only at what changed: a character that is
+/// held on screen while the background passes says nothing about the camera. Skips the edges,
+/// where nothing moves in.
+fn cost(a: &[f32], b: &[f32], changed: &[bool], w: usize, h: usize, (dx, dy): (f32, f32), every: usize) -> f32 {
     let edge = 28.min(w / 4).min(h / 4) as isize;
     let (fx, fy) = ((-dx).floor(), (-dy).floor());
     let (ix, iy) = (fx as isize, fy as isize);
@@ -91,8 +93,13 @@ fn cost(a: &[f32], b: &[f32], w: usize, h: usize, (dx, dy): (f32, f32), every: u
         let length = w - 2 * edge as usize;
         let (top, under) = (&a[at(y + iy)..][..length + 1], &a[at(y + iy + 1)..][..length + 1]);
         let to = &b[(y * w as isize + edge) as usize..][..length];
+        let changed = &changed[(y * w as isize + edge) as usize..][..length];
         let mut x = 0;
         while x < length {
+            if !changed[x] {
+                x += every;
+                continue;
+            }
             let moved = (top[x] * (1.0 - rx) + top[x + 1] * rx) * (1.0 - ry) + (under[x] * (1.0 - rx) + under[x + 1] * rx) * ry;
             sum += (moved - to[x]).abs().min(0.094);
             n += 1;
@@ -103,20 +110,8 @@ fn cost(a: &[f32], b: &[f32], w: usize, h: usize, (dx, dy): (f32, f32), every: u
     sum / n.max(1) as f32
 }
 
-/// How the picture as a whole moved from one frame to the next, coarse to fine.
-fn camera(a: &Small, b: &Small) -> (f32, f32) {
-    let try_all = |moves: Vec<(f32, f32)>, every| {
-        moves.into_par_iter().map(|m| (cost(&a.gray, &b.gray, a.width, a.height, m, every), m))
-            .min_by(|x, y| x.0.total_cmp(&y.0)).unwrap().1
-    };
-    let around = |(x, y): (f32, f32), step: f32, reach: i32| -> Vec<_> {
-        (-reach..=reach).flat_map(|i| (-reach..=reach).map(move |j| (x + i as f32 * step, y + j as f32 * step))).collect()
-    };
-    let mut best = try_all(around((0.0, 0.0), 2.0, 12), 4);
-    for step in [1.0, 0.5, 0.25] {
-        best = try_all(around(best, step, 1), 2);
-    }
-    best
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()) / 3.0
 }
 
 fn moved(from: &Small, x: usize, y: usize, (dx, dy): (f32, f32)) -> [f32; 3] {
@@ -130,8 +125,49 @@ fn moved(from: &Small, x: usize, y: usize, (dx, dy): (f32, f32)) -> [f32; 3] {
     })
 }
 
-fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
-    ((a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()) / 3.0
+fn shifted(from: &[f32], w: usize, h: usize, (dx, dy): (f32, f32)) -> Vec<f32> {
+    let place = |at: f32, length: usize| {
+        let at = at.clamp(0.0, length as f32 - 1.001);
+        (at as usize, at.fract())
+    };
+    let mut out = vec![0f32; from.len()];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, line)| {
+        let (y0, ry) = place(y as f32 - dy, h);
+        let (top, under) = (&from[y0 * w..][..w], &from[(y0 + 1) * w..][..w]);
+        for (x, to) in line.iter_mut().enumerate() {
+            let (x0, rx) = place(x as f32 - dx, w);
+            *to = (top[x0] * (1.0 - rx) + top[x0 + 1] * rx) * (1.0 - ry) + (under[x0] * (1.0 - rx) + under[x0 + 1] * rx) * ry;
+        }
+    });
+    out
+}
+
+/// The mean of each tile.
+fn tiles(of: &[f32], w: usize, h: usize) -> Vec<f32> {
+    (0..h / TILE).flat_map(|row| (0..w / TILE).map(move |column| (row, column))).map(|(row, column)| {
+        (row * TILE..(row + 1) * TILE).map(|y| of[y * w + column * TILE..][..TILE].iter().sum::<f32>()).sum::<f32>() / (TILE * TILE) as f32
+    }).collect()
+}
+
+/// More changed light than this is a flash or a fade, which has to stay.
+const LIGHT: f32 = 0.015;
+
+/// How much of the drawn lines changed, in tiles; None when the light changed. Something soft like
+/// smoke, light or glitter may move over them. Measured on a face held for 3 frames behind smoke:
+/// up to 0.017 per tile in the repeats; the faintest new drawings of three clips start at 0.055.
+fn changed_lines(line: &[f32], light: &[f32], b: &Small) -> Option<f32> {
+    const FAINT: f32 = 0.025;
+    let size = (b.width, b.height);
+    // In a dark or pale picture new drawings change less, too.
+    let mut contrast = tiles(&b.lines.iter().map(|v| v.abs()).collect::<Vec<_>>(), size.0, size.1);
+    contrast.sort_unstable_by(f32::total_cmp);
+    let limit = (0.3 * contrast[contrast.len() * 95 / 100]).min(FAINT).max(SAME);
+    let light = light.iter().sum::<f32>() / light.len() as f32;
+    (light <= LIGHT).then(|| tiles(line, size.0, size.1).iter().filter(|t| **t > limit).map(|t| t / limit).sum())
+}
+
+fn difference(a: &[f32], b: &[f32]) -> Vec<f32> {
+    a.iter().zip(b).map(|(a, b)| (a - b).abs()).collect()
 }
 
 /// Every part of the picture either stands still or moves along with the camera. Next to lines
@@ -163,71 +199,121 @@ fn explained(a: &Small, b: &Small, camera: (f32, f32)) -> bool {
     })
 }
 
-/// The drawn lines stayed the same (or moved along with the camera), and only something soft like
-/// smoke, light or glitter moves over them. Measured on a face held for 3 frames behind smoke:
-/// up to 0.017 per tile in the repeats; the faintest new drawings of three clips start at 0.055.
-fn same_lines(a: &Small, b: &Small, camera: (f32, f32)) -> bool {
-    const FAINT: f32 = 0.025;
-    /// More than this is a flash or a fade, which has to stay.
-    const LIGHT: f32 = 0.015;
+/// How much of the lines changed that neither stood still nor moved along with the camera. What is
+/// near or far passes a little faster or slower than the rest, so two more moves close to the main
+/// one may explain what is left.
+fn changed_behind_camera(a: &Small, b: &Small) -> Option<f32> {
     let (w, h) = (a.width, a.height);
-    let side = camera.0.abs() as usize + 1;
-    let still = camera == (0.0, 0.0);
-    // Per tile: changed lines, all lines, changed light.
-    let tiles: Vec<[f32; 3]> = (0..h / TILE).into_par_iter().flat_map_iter(|row| {
-        let mut sums = vec![[0f32; 3]; w / TILE];
-        for y in row * TILE..(row + 1) * TILE {
-            for x in side..(w - side).min(sums.len() * TILE) {
-                let i = y * w + x;
-                let (mut line, mut light) = ((a.lines[i] - b.lines[i]).abs(), (a.gray[i] - b.gray[i]).abs());
-                if !still {
-                    let near = |from: &[f32]| {
-                        let (px, py) = (x as f32 - camera.0, (y as f32 - camera.1).clamp(0.0, h as f32 - 1.001));
-                        let (x0, y0) = (px as usize, py as usize);
-                        let (rx, ry, at) = (px - x0 as f32, py - y0 as f32, y0 * w + x0);
-                        (from[at] * (1.0 - rx) + from[at + 1] * rx) * (1.0 - ry) + (from[at + w] * (1.0 - rx) + from[at + w + 1] * rx) * ry
-                    };
-                    line = line.min((near(&a.lines) - b.lines[i]).abs());
-                    light = light.min((near(&a.gray) - b.gray[i]).abs());
-                }
-                let sum = &mut sums[x / TILE];
-                sum[0] += line;
-                sum[1] += b.lines[i].abs();
-                sum[2] += light;
-            }
+    let (mut line, mut rest) = (difference(&a.lines, &b.lines), difference(&a.gray, &b.gray));
+    let around = |(x, y): (f32, f32), step: f32, (i, j): (i32, i32)| -> Vec<_> {
+        (-i..=i).flat_map(|i| (-j..=j).map(move |j| (x + i as f32 * step, y + j as f32 * step))).collect()
+    };
+    let mut camera = (0.0, 0.0);
+    for pass in 0..3 {
+        let changed: Vec<bool> = rest.iter().map(|r| *r > if pass == 0 { 2.0 * SAME } else { 0.02 }).collect();
+        let count = changed.iter().filter(|c| **c).count();
+        if pass == 0 && count < w * h / 10 {
+            return None; // not a camera
         }
-        sums.into_iter().map(|s| s.map(|v| v / (TILE * TILE) as f32))
-    }).collect();
-    // In a dark or pale picture new drawings change less, too.
-    let mut contrast: Vec<f32> = tiles.iter().map(|t| t[1]).collect();
-    contrast.sort_unstable_by(f32::total_cmp);
-    let limit = (0.3 * contrast[contrast.len() * 95 / 100]).min(FAINT).max(SAME);
-    tiles.iter().all(|t| t[0] <= limit) && tiles.iter().map(|t| t[2]).sum::<f32>() / tiles.len() as f32 <= LIGHT
+        if count < w * h / 500 {
+            break;
+        }
+        let best_of = |moves: Vec<(f32, f32)>, every| {
+            moves.into_par_iter().map(|m| (cost(&a.gray, &b.gray, &changed, w, h, m, every), m)).min_by(|x, y| x.0.total_cmp(&y.0)).unwrap().1
+        };
+        let mut best;
+        if pass == 0 {
+            best = best_of(around((0.0, 0.0), 2.0, (12, 12)), 4);
+            for step in [1.0, 0.5, 0.25] {
+                best = best_of(around(best, step, (1, 1)), 2);
+            }
+            camera = best;
+            // A detailed picture: its fine lines never come out the same after a move.
+            if explained(a, b, camera) {
+                return Some(0.0);
+            }
+        } else {
+            best = best_of(around(camera, 0.25, (4, 2)), 2);
+        }
+        for (left, from, to) in [(&mut line, &a.lines, &b.lines), (&mut rest, &a.gray, &b.gray)] {
+            let moved = shifted(from, w, h, best);
+            left.iter_mut().zip(moved.iter().zip(to)).for_each(|(l, (m, t))| *l = l.min((m - t).abs()));
+        }
+    }
+    // New picture comes in at the sides.
+    let side = camera.0.abs() as usize + 2;
+    for row in line.chunks_mut(w) {
+        row[..side].fill(0.0);
+        row[w - side..].fill(0.0);
+    }
+    changed_lines(&line, &rest, b)
 }
 
-static KNOWN: Mutex<Option<HashMap<(u64, u64), bool>>> = Mutex::new(None);
+/// How a frame compares to the one before it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Change {
+    /// The same picture.
+    None,
+    /// The same drawings, with something soft over them.
+    Soft,
+    /// The camera moves; this much of the lines changed otherwise.
+    Camera(f32),
+    Drawing,
+}
 
-/// Whether `b`, the frame after `a`, still shows the same drawings.
-pub fn is_repeat(a: &Small, b: &Small) -> bool {
+static KNOWN: Mutex<Option<HashMap<(u64, u64), Change>>> = Mutex::new(None);
+
+/// What changed in `b`, the frame after `a`.
+pub fn change(a: &Small, b: &Small) -> Change {
     if (a.width, a.height) != (b.width, b.height) || a.width < 128 || a.height < 128 {
-        return false;
+        return Change::Drawing;
     }
     if a.hash == b.hash {
-        return true;
+        return Change::None;
     }
     let key = (a.hash, b.hash);
     if let Some(known) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&key) {
         return *known;
     }
-    let still = |a, b, camera| explained(a, b, camera) || same_lines(a, b, camera);
-    let repeat = still(a, b, (0.0, 0.0)) || still(a, b, camera(a, b));
+    let plain: Vec<f32> = a.colors.iter().zip(&b.colors).map(|(a, b)| apart(*a, *b)).collect();
+    let change = if tiles(&plain, a.width, a.height).iter().all(|t| *t <= SAME) {
+        Change::None
+    } else if changed_lines(&difference(&a.lines, &b.lines), &difference(&a.gray, &b.gray), b) == Some(0.0) {
+        Change::Soft
+    } else {
+        match changed_behind_camera(a, b) {
+            Some(lines) if lines < 20.0 => Change::Camera(lines),
+            _ => Change::Drawing,
+        }
+    };
     let mut guard = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = guard.get_or_insert_default();
     if known.len() > 20_000 {
         known.clear();
     }
-    known.insert(key, repeat);
-    repeat
+    known.insert(key, change);
+    change
+}
+
+/// Whether frame k still shows the drawings of frame k - 1. `change(k)` compares the two; None:
+/// there is no such frame.
+pub fn repeats(k: i32, mut change: impl FnMut(i32) -> Option<Change>) -> Option<bool> {
+    let lines = match change(k)? {
+        Change::None | Change::Soft => return Some(true),
+        Change::Drawing => return Some(false),
+        Change::Camera(lines) => lines,
+    };
+    let beside = [change(k - 1), change(k + 1)];
+    // A camera moves in every frame. What moves in one and stands still in the next is a drawing
+    // that was pushed along, on twos or threes like any other.
+    if beside.contains(&Some(Change::None)) {
+        return Some(false);
+    }
+    // Edges between near and far always leave something. A small drawing that changes in front of
+    // them stands out from the frames beside it.
+    let beside: Vec<f32> = beside.iter().flatten().map(|c| match c { Change::Camera(lines) => *lines, Change::Drawing => 20.0, _ => 0.0 }).collect();
+    let usual = beside.iter().sum::<f32>() / beside.len().max(1) as f32;
+    Some(lines <= 1.6 * usual + 2.0)
 }
 
 /// The drawings around a frame: from which frame to which frame the motion runs.
@@ -290,9 +376,14 @@ mod tests {
     #[test]
     fn repeats_are_found_behind_a_camera_move() {
         let frames = [scene(0.0, 700), scene(5.25, 700), scene(10.5, 730), scene(10.5, 730)];
-        assert!(is_repeat(&frames[0], &frames[1]));
-        assert!(!is_repeat(&frames[1], &frames[2]));
-        assert!(is_repeat(&frames[2], &frames[3]));
+        assert_eq!([0, 1, 2].map(|i| change(&frames[i], &frames[i + 1])), [Change::Camera(0.0), Change::Drawing, Change::None]);
+    }
+
+    #[test]
+    fn a_drawing_pushed_along_is_no_camera() {
+        let kinds = [Change::Camera(0.0), Change::None, Change::Camera(0.0), Change::None, Change::Drawing, Change::Camera(3.0), Change::Camera(9.0), Change::Camera(2.0)];
+        let new: Vec<_> = (0..8).map(|k| repeats(k, |k| kinds.get(k as usize).copied()).unwrap()).collect();
+        assert_eq!(new, [false, true, false, true, false, true, false, true]);
     }
 
     /// Set ONIFLOW_REPEATS to a folder with clip.rgb (1920x1080 rgb24) and answers.txt (r or n per frame).
@@ -304,22 +395,26 @@ mod tests {
         let answers = std::fs::read_to_string(folder.join("answers.txt")).unwrap();
         let mut clip = std::fs::File::open(folder.join("clip.rgb")).unwrap();
         let mut bytes = vec![0u8; 1920 * 1080 * 3];
-        let (mut before, mut right, mut wrong, mut time) = (None::<Small>, 0, [0, 0], std::time::Duration::ZERO);
-        for answer in answers.trim().chars() {
+        let mut smalls = Vec::new();
+        let start = std::time::Instant::now();
+        for _ in answers.trim().chars() {
             clip.read_exact(&mut bytes).unwrap();
-            let start = std::time::Instant::now();
-            let small = Small::new(1920, 1080, |y, line| {
+            smalls.push(Small::new(1920, 1080, |y, line| {
                 for (p, b) in line.iter_mut().zip(bytes[y * 5760..].chunks_exact(3)) {
                     *p = [b[0], b[1], b[2]].map(|v| v as f32 / 255.0);
                 }
-            });
-            if let Some(before) = &before {
-                let found = is_repeat(before, &small);
-                if found == (answer == 'r') { right += 1 } else { wrong[found as usize] += 1 }
-            }
-            time += start.elapsed();
-            before = Some(small);
+            }));
         }
-        println!("right {right}, missed repeats {}, new drawings called repeats {}, {time:?}", wrong[0], wrong[1]);
+        let kinds: Vec<_> = smalls.windows(2).map(|p| change(&p[0], &p[1])).collect();
+        let (mut right, mut missed, mut wrong) = (0, vec![], vec![]);
+        for (k, answer) in answers.trim().chars().enumerate().skip(1) {
+            let found = repeats(k as i32, |k| kinds.get((k - 1) as usize).copied()).unwrap();
+            match (found, answer) {
+                (false, 'r') => missed.push((k, kinds[k - 1])),
+                (true, 'n') => wrong.push((k, kinds[k - 1])),
+                _ => right += 1,
+            }
+        }
+        println!("right {right}, missed repeats {} {missed:?}, new drawings called repeats {} {wrong:?}, {:?}", missed.len(), wrong.len(), start.elapsed());
     }
 }

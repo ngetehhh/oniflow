@@ -273,16 +273,19 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
         };
     };
     let (mut start, mut end) = (frame, frame + 1);
+    let mut moves = false;
     if skip_repeats {
         let mut known = HashMap::new();
-        (start, end) = repeats::drawing(frame, plan.begin.floor() as i32, |k| {
+        let mut change = |k| {
             for f in [k - 1, k] {
                 if !known.contains_key(&f) {
                     known.insert(f, pixels::small::<T>(&*layer(f).ok()??));
                 }
             }
-            Some(repeats::is_repeat(&known[&(k - 1)], &known[&k]))
-        });
+            Some(repeats::change(&known[&(k - 1)], &known[&k]))
+        };
+        (start, end) = repeats::drawing(frame, plan.begin.floor() as i32, |k| repeats::repeats(k, &mut change));
+        moves = end - start > 1 && plan.at > frame as f64 && change(frame + 1) != Some(repeats::Change::None);
     }
     // A cut often begins inside a frame: its first drawing is shown whole and moves on from there.
     let mut from = if skip_repeats { plan.begin.min(plan.at).max(start as f64) } else { start as f64 };
@@ -303,6 +306,8 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
         between = 1.0;
         pair = layer(frame - 1)?.zip(Some(shown.clone()));
     }
+    // Up to a cut the last drawing has nothing to move to, but the camera behind it moves on.
+    let beside = if moves { layer(frame + 1)? } else { None };
     // After Effects wants the output asked for after the frames.
     let Some(mut output) = callbacks.checkout_output()? else { return Ok(Ok(())) };
     let size = |l: &Layer| (l.width(), l.height());
@@ -310,6 +315,11 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
     if let Some((first, second)) = pair {
         if size(&first) == size(&second) && size(&first) == size(&output) {
             made = make::<T>(&first, &second, &mut output, between, shutter, middle.as_ref().map(|(l, shift)| (&**l, *shift)));
+        }
+    }
+    if let (Ok(false), Some(next)) = (&made, &beside) {
+        if size(&shown) == size(next) && size(next) == size(&output) {
+            made = make::<T>(&shown, next, &mut output, plan.at - frame as f64, plan.shutter, None);
         }
     }
     if made != Ok(true) {
