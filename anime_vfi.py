@@ -468,6 +468,10 @@ def mux_final(
             str(encoder.get("cq", 10)),
             "-pix_fmt",
             pixel_format,
+            # Without this a whole clip has one keyframe, and an editor that jumps in it (a fast
+            # speed ramp) decodes from the start again: 60 s instead of 7.5 s in After Effects.
+            "-g",
+            "16",
         ])
         if encoder.get("tune"):
             command.extend(["-tune", str(encoder["tune"])])

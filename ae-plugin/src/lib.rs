@@ -236,6 +236,8 @@ fn plan(in_data: &InData, now: f64, tick: f64, wanted: Wanted) -> Result<(Vec<Op
             near.push(f);
         }
     }
+    // In the order of the clip, so that a long-GOP video is read forwards.
+    near.sort_unstable();
     let times = near.iter().map(|f| curve.time_of(*f, now, tick)).collect::<Result<Vec<_>, _>>()?;
     let frames = near.iter().zip(&times).map(|(f, t)| t.map(|_| *f)).collect();
     let begin = if wanted.skip_repeats { curve.begin().unwrap_or(0) } else { 0 };

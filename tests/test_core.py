@@ -202,6 +202,8 @@ class CoreTests(unittest.TestCase):
         used = [(c[c.index("-c:v") + 1], c[c.index("-pix_fmt") + 1]) for c in commands]
         self.assertEqual(used, [("h264_nvenc", "yuv420p"), ("h264_amf", "yuv420p"), ("h264_mf", "nv12"),
                                 ("libopenh264", "yuv420p")])
+        for command in commands:  # keyframes close together, or editors jump slowly in the clip
+            self.assertEqual(command[command.index("-g") + 1], "16")
 
     def test_ntsc_rates_are_written_as_exact_fractions(self):
         self.assertEqual(MODULE.exact_rate(24000 / 1001 * 8), "192000/1001")
