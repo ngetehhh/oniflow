@@ -235,6 +235,16 @@ Copy-Item -Force (Join-Path $Root "assets\offline-license-public.json") (Join-Pa
 $ReleaseExtension = Join-Path $ReleaseRoot "ae-extension"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ReleaseExtension
 Copy-Item -Recurse -Force (Join-Path $Root "ae-extension") $ReleaseExtension
+# The Oniflow Ramp effect for After Effects, built from ae-plugin (cargo build --release, then copied
+# to its plugin folder). Settings > Application links After Effects to it.
+$EffectBuild = Join-Path (Split-Path -Parent $Root) "oniflow-ramp-target\plugin"
+$ReleaseEffect = Join-Path $ReleaseRoot "ae-effect"
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ReleaseEffect
+New-Item -ItemType Directory -Force $ReleaseEffect | Out-Null
+foreach ($Name in "OniflowRamp.aex", "onnxruntime.dll", "DirectML.dll", "rife425.onnx", "rife425-blur.onnx") {
+    Copy-Item -Force (Join-Path $EffectBuild $Name) $ReleaseEffect
+}
+Copy-Item -Recurse -Force (Join-Path $Root "ae-plugin\licenses") $ReleaseEffect
 $ReleaseConfigPath = Join-Path $ReleaseRoot "config.json"
 $ReleaseConfig = Get-Content $ReleaseConfigPath -Raw | ConvertFrom-Json
 # Every engine profile (GMFSS, RIFE 4.25, RIFE 4.6) runs on the bundled runtime.

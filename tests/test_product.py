@@ -1,4 +1,7 @@
 import sys
+import ctypes
+import shutil
+import subprocess
 import tempfile
 import unittest
 import os
@@ -726,6 +729,68 @@ class ProductTests(unittest.TestCase):
             anime_vfi_gui.remove_ae_extension()
             self.assertFalse(target.exists())
             self.assertEqual(anime_vfi_gui.ae_extension_installed_version(), "")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows folder links")
+    def test_after_effects_effect_is_linked_and_removed_without_touching_real_folders(self):
+        gui = anime_vfi_gui
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "it's Oniflow" / "ae-effect"
+            source.mkdir(parents=True)
+            (source / "OniflowRamp.aex").write_text("effect")
+            old = Path(directory) / "older"
+            old.mkdir()
+            (old / "keep.txt").write_text("keep")
+            links = [Path(directory) / name / "Plug-ins" / "Oniflow" for name in ("2024", "2025")]
+            for link in links:
+                link.parent.mkdir(parents=True)
+
+            def run(install, which=links):
+                script = Path(directory) / "effect.ps1"
+                script.write_text(gui.ae_effect_script(which, install), encoding="utf-8-sig")
+                return subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                      capture_output=True).returncode
+
+            with patch.object(gui, "AE_EFFECT_SOURCE", source), patch.object(gui, "ae_effect_links", return_value=links):
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(links[0]), str(old)], capture_output=True, check=True)
+                self.assertTrue(gui.ae_effect_missing())
+                self.assertEqual(run(True), 0)
+                self.assertFalse(gui.ae_effect_missing())
+                gui.set_ae_effect(True)  # nothing left to do, so no permission is asked for
+                self.assertEqual(run(False), 0)
+                self.assertFalse(any(link.exists() for link in links))
+                self.assertTrue((source / "OniflowRamp.aex").is_file() and (old / "keep.txt").is_file())
+                links[0].mkdir()
+                (links[0] / "other.aex").write_text("not ours")
+                self.assertEqual(run(True), 3)
+                self.assertTrue((links[0] / "other.aex").is_file())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows updater")
+    def test_patch_updater_replaces_effect_files_an_open_after_effects_uses(self):
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(anime_vfi_gui, "APP_DATA_ROOT", Path(directory) / "data"):
+            root = Path(directory) / "app"
+            (root / "ae-effect").mkdir(parents=True)
+            used = root / "ae-effect" / "runtime.dll"
+            shutil.copy2(Path(os.environ["WINDIR"]) / "System32" / "version.dll", used)
+            (root / "ae-effect" / "model.onnx").write_text("same")
+            archive = Path(directory) / "patch.zip"
+            with zipfile.ZipFile(archive, "w") as patch_file:
+                patch_file.writestr("ae-effect/runtime.dll", "new")
+            request = Path(directory) / "request.json"
+            request.write_text(json.dumps({"zip_path": str(archive), "app_dir": str(root), "exe_path": "", "process_id": 0}))
+            script = anime_vfi_gui.AnimeVfiPro._write_patch_updater_script()
+            text = script.read_text(encoding="utf-8").replace("& (Join-Path $env:WINDIR 'explorer.exe') $exePath", "")
+            script.write_text(text.replace("[System.Windows.MessageBox]::Show", "[Console]::Error.WriteLine"), encoding="utf-8")
+            library = ctypes.WinDLL(str(used))
+            try:
+                subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                                "-RequestPath", str(request)], env={**os.environ, "LOCALAPPDATA": directory}, capture_output=True)
+                self.assertEqual(used.read_bytes(), b"new")
+                self.assertEqual((root / "ae-effect" / "model.onnx").read_text(), "same")
+                self.assertEqual(len(list((root / "ae-effect").glob("*.in-use"))), 1)
+            finally:
+                ctypes.windll.kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
+                ctypes.windll.kernel32.FreeLibrary(library._handle)
 
     def test_engine_setting_arguments_follow_protection_settings(self):
         settings = dict(anime_vfi_gui.DEFAULT_SETTINGS)

@@ -998,6 +998,10 @@ function renderSummary() {
 
 // Smooth Time Remap (the Oniflow Ramp effect) on the selected clips, in one click.
 async function addRamp(button, duplicates) {
+  if (state.effectMissing) {
+    setMessage("Add the effect first: in Oniflow, open Settings > Application and press Add the Time Remap effect. Then restart After Effects.", "error");
+    return;
+  }
   button.disabled = true;
   try {
     const result = await evalHost(`oni_ramp(${duplicates})`);
@@ -1436,7 +1440,10 @@ function start() {
   $("interpolate").addEventListener("click", interpolate);
   $("smooth-remap").addEventListener("click", (event) => addRamp(event.currentTarget, false));
   $("smooth-remap-duplicates").addEventListener("click", (event) => addRamp(event.currentTarget, true));
-  evalHost("oni_hasRamp()").then((found) => $("live-tools").classList.toggle("hidden", !found.installed), () => {});
+  evalHost("oni_hasRamp()").then((found) => {
+    state.effectMissing = !found.installed;
+    $("live-tools").classList.toggle("hidden", !found.installed && !found.possible);
+  }, () => {});
   $("cancel").addEventListener("click", cancel);
   $("message").addEventListener("click", () => setMessage());
   fillFrameRates();

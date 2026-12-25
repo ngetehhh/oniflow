@@ -106,7 +106,7 @@ DEFAULT_SETTINGS = {
     "bg_amount": 40,
     "bg_dim": 35,
 }
-APP_VERSION = "0.9.29-beta"
+APP_VERSION = "0.9.30-beta"
 UPDATE_REQUEST_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "User-Agent": f"Oniflow/{APP_VERSION}",
@@ -1688,6 +1688,92 @@ def install_ae_extension() -> Path:
 
 def remove_ae_extension() -> None:
     shutil.rmtree(ae_extension_dir(), ignore_errors=True)
+
+
+# The Oniflow Ramp effect (Time Remap, Dedupe + Remap) stays in the app folder. After Effects gets
+# a folder link to it, so an update of Oniflow updates the effect, without asking for permission again.
+AE_EFFECT_SOURCE = ROOT / "ae-effect"
+AE_EFFECT_FIRST_VERSION = 24  # the oldest After Effects the effect was tested in
+
+
+def ae_effect_links() -> list[Path]:
+    """Where After Effects versions that can run the effect look for it."""
+    if sys.platform != "win32":
+        return []
+    import winreg
+
+    links = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Adobe\After Effects") as key:
+            for index in range(winreg.QueryInfoKey(key)[0]):
+                name = winreg.EnumKey(key, index)
+                major = name.split(".", 1)[0]
+                if not major.isdigit() or int(major) < AE_EFFECT_FIRST_VERSION:
+                    continue
+                try:
+                    with winreg.OpenKey(key, name) as version:
+                        folder = Path(winreg.QueryValueEx(version, "PluginInstallPath")[0])
+                except OSError:
+                    continue
+                if folder.is_dir():  # uninstalled versions can leave their key behind
+                    links.append(folder / "Oniflow")
+    except OSError:
+        pass
+    return links
+
+
+def ae_effect_installed(link: Path) -> bool:
+    try:
+        return link.samefile(AE_EFFECT_SOURCE)
+    except OSError:
+        return False
+
+
+def ae_effect_missing() -> bool:
+    """True when an After Effects on this PC could run the effect but does not have it."""
+    return AE_EFFECT_SOURCE.is_dir() and not all(map(ae_effect_installed, ae_effect_links()))
+
+
+def ae_effect_script(links: list[Path], install: bool) -> str:
+    def quoted(path: Path) -> str:
+        return "'" + str(path).replace("'", "''") + "'"
+
+    lines = ["$ErrorActionPreference = 'Stop'"]
+    for link in links:
+        # Only a link is ever taken away (Delete without its contents), never a real folder.
+        lines.append(
+            f"$old = Get-Item -LiteralPath {quoted(link)} -Force -ErrorAction SilentlyContinue; "
+            "if ($old) { if (-not ($old.Attributes -band [IO.FileAttributes]::ReparsePoint)) { exit 3 }; "
+            f"[IO.Directory]::Delete({quoted(link)}) }}"
+        )
+        if install:
+            lines.append(f"New-Item -ItemType Junction -Path {quoted(link)} -Target {quoted(AE_EFFECT_SOURCE)} | Out-Null")
+    return "\n".join(lines)
+
+
+def set_ae_effect(install: bool) -> None:
+    """Link the effect into After Effects, or take the links away. Windows asks for permission once."""
+    links = [link for link in ae_effect_links() if ae_effect_installed(link) != install]
+    if not links:
+        return
+    script = APP_DATA_ROOT / "updates" / "ae-effect.ps1"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(ae_effect_script(links, install), encoding="utf-8-sig")
+    # Exit code 5: permission refused.
+    path = str(script).replace("'", "''")
+    command = (
+        "try { $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "
+        f"'-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{path}\"' }} catch {{ exit 5 }}; exit $p.ExitCode"
+    )
+    code = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], creationflags=subprocess.CREATE_NO_WINDOW
+    ).returncode
+    if code == 5:
+        raise RuntimeError("Windows permission was not given.")
+    if code == 3:
+        raise RuntimeError(f"There is already another folder named Oniflow in {links[0].parent}.")
+    if code or any(ae_effect_installed(link) != install for link in links):
+        raise RuntimeError(f"Windows could not change the After Effects plug-ins folder (code {code}).")
 
 
 def clear_previews() -> None:
@@ -4122,7 +4208,8 @@ class AnimeVfiPro:
         ctk.CTkLabel(
             card,
             text="Interpolate selected layers directly inside After Effects with the Oniflow engine and your "
-            "settings here. The panel updates itself together with Oniflow. After turning it on, restart "
+            "settings here, or use Time Remap and Dedupe + Remap without rendering first. Both update together "
+            "with Oniflow. Windows asks for permission once, to add the effect. After turning it on, restart "
             "After Effects and open Window > Extensions > Oniflow.",
             text_color="#b6c2d2",
             wraplength=620,
@@ -4141,6 +4228,8 @@ class AnimeVfiPro:
         switch.pack(anchor="w", padx=14, pady=(4, 6))
         status = ctk.CTkLabel(card, text="", text_color="#94a3b8", anchor="w", justify="left")
         status.pack(fill="x", padx=14, pady=(0, 12))
+        # For people who had the panel before it came with an effect, or refused the permission.
+        add_effect = ctk.CTkButton(card, text="Add the Time Remap effect")
 
         def refresh() -> None:
             versions = installed_after_effects()
@@ -4149,6 +4238,30 @@ class AnimeVfiPro:
             state = f"Installed (v{installed})" if installed else "Not installed"
             status.configure(text=f"{state}  |  {found}")
             enabled.set(bool(installed))
+            if installed and ae_effect_missing():
+                add_effect.pack(anchor="w", padx=14, pady=(0, 14))
+            else:
+                add_effect.pack_forget()
+
+        def change_effect(install: bool) -> bool:
+            try:
+                set_ae_effect(install)
+            except Exception as exc:
+                self._log(f"After Effects effect not changed: {exc}")
+                messagebox.showerror(
+                    "After Effects Panel",
+                    f"The Time Remap effect could not be {'added' if install else 'removed'}.\n\n{exc}",
+                    parent=window,
+                )
+                return False
+            return True
+
+        def add() -> None:
+            if change_effect(True):
+                messagebox.showinfo("After Effects Panel", "The effect is added.\n\nRestart After Effects to use it.", parent=window)
+            refresh()
+
+        add_effect.configure(command=add)
 
         def toggle() -> None:
             if enabled.get():
@@ -4159,6 +4272,7 @@ class AnimeVfiPro:
                     refresh()
                     return
                 self._log(f"After Effects panel installed: {target}")
+                change_effect(True)
                 messagebox.showinfo(
                     "After Effects Panel",
                     "The Oniflow panel is installed.\n\nRestart After Effects, then open Window > Extensions > Oniflow.",
@@ -4166,6 +4280,7 @@ class AnimeVfiPro:
                 )
             else:
                 remove_ae_extension()
+                change_effect(False)
                 self._log("After Effects panel removed.")
             self.settings["ae_extension_enabled"] = enabled.get()
             self._save_settings_file(self.settings)
@@ -4380,6 +4495,18 @@ try {
     "Waiting for Oniflow process $processId" | Out-File -FilePath $LogPath -Encoding utf8 -Append
     Wait-Process -Id $processId -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
+    # An open After Effects keeps its effect files in use. They can be renamed, though, which makes
+    # room for the new ones; it uses those after a restart.
+    $effect = Join-Path $appDir 'ae-effect'
+    if (Test-Path -LiteralPath $effect) {
+        Get-ChildItem -LiteralPath $effect -Filter '*.in-use' | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -LiteralPath $effect -File | Where-Object { $_.Extension -in '.aex', '.dll', '.onnx' } | ForEach-Object {
+            $old = "$($_.FullName).$(Get-Date -Format yyyyMMddHHmmss).in-use"
+            Move-Item -LiteralPath $_.FullName -Destination $old
+            Copy-Item -LiteralPath $old -Destination $_.FullName
+        }
+        Get-ChildItem -LiteralPath $effect -Filter '*.in-use' | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
     Expand-Archive -LiteralPath $zipPath -DestinationPath $appDir -Force
     "Patch applied from $zipPath" | Out-File -FilePath $LogPath -Encoding utf8 -Append
     # This script runs elevated; launching through Explorer restarts Oniflow

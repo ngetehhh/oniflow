@@ -1,5 +1,5 @@
 #define MyAppName "Oniflow"
-#define MyAppVersion "0.9.29-beta"
+#define MyAppVersion "0.9.30-beta"
 #define MyAppPublisher "Oniven"
 #define MyAppExeName "Oniflow.exe"
 #define MyAppURL "https://www.instagram.com/oniven.tt/"
@@ -171,6 +171,20 @@ end;
 function TorchPack(Name: String; Build: String): Boolean;
 begin
   Result := (TorchBuild = Build) and NeedTorch;
+end;
+
+// Take away the links After Effects uses to find the effect (made in Settings > Application).
+// RemoveDir deletes a link, or an empty folder, but never a folder with files in it.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Versions: TArrayOfString;
+  Folder: String;
+  I: Integer;
+begin
+  if (CurUninstallStep = usUninstall) and RegGetSubkeyNames(HKLM64, 'SOFTWARE\Adobe\After Effects', Versions) then
+    for I := 0 to GetArrayLength(Versions) - 1 do
+      if RegQueryStringValue(HKLM64, 'SOFTWARE\Adobe\After Effects\' + Versions[I], 'PluginInstallPath', Folder) then
+        RemoveDir(AddBackslash(Folder) + 'Oniflow');
 end;
 
 // Before a PyTorch build goes in, remove whichever build is there, so they never mix.

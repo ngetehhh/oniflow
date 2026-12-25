@@ -39,6 +39,11 @@ REQUIRED_RELEASE_FILES = {
     Path("offline_license.pyc"),
     Path("runtime_security.pyc"),
     Path("integrity-manifest.json"),
+    Path("ae-effect/OniflowRamp.aex"),
+    Path("ae-effect/onnxruntime.dll"),
+    Path("ae-effect/DirectML.dll"),
+    Path("ae-effect/rife425.onnx"),
+    Path("ae-effect/rife425-blur.onnx"),
     Path("assets/offline-license-public.json"),
 }
 SECRET_PATTERNS = {

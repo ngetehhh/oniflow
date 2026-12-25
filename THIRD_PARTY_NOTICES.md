@@ -14,6 +14,10 @@ Oniflow uses third-party components. This document is not a final license audit.
 | NVIDIA TensorRT 10.15.1 (not included; optional download from NVIDIA by the user) | NVIDIA TensorRT license: https://docs.nvidia.com/deeplearning/tensorrt/latest/reference/sla.html |
 | TorchVision | BSD |
 | OpenCV Python | Apache-2.0 |
+| after-effects, pipl (virtualritz, AdrianEddy), Rust bindings used by the Oniflow Ramp effect | MIT or Apache-2.0 |
+| ort (pykeio), rayon, half and other Rust crates in the Oniflow Ramp effect | MIT or Apache-2.0 |
+| ONNX Runtime 1.24 (onnxruntime.dll) | MIT; `ae-effect\licenses` |
+| Microsoft DirectML (DirectML.dll) | Microsoft Software License Terms, redistribution inside applications allowed; `ae-effect\licenses` |
 | CustomTkinter | CC0-1.0 according to package metadata |
 | tkinterdnd2 | MIT according to package metadata |
 | FFmpeg (ffmpeg.exe, ffprobe.exe) | LGPL-3.0-or-later build, unmodified; license, build and source: `tools\ffmpeg-README.txt` |
