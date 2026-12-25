@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 #[derive(Eq, PartialEq, Hash, Clone, Copy, Debug)]
 enum Params {
     RemoveDuplicates,
+    MotionBlur,
 }
 
 #[derive(Default)]
@@ -172,6 +173,14 @@ impl Drop for Direct<'_> {
     }
 }
 
+/// What the user set in the effect.
+#[derive(Clone, Copy, Default)]
+struct Wanted {
+    skip_repeats: bool,
+    /// How long the shutter is open, in frames of the comp.
+    blur: f64,
+}
+
 /// Where the curve is, and which clip frames were checked out for it: `first + id`, where `found`.
 #[derive(Clone, Default)]
 struct Plan {
@@ -179,6 +188,8 @@ struct Plan {
     first: i32,
     begin: i32,
     found: Vec<bool>,
+    /// Clip frames that pass while the shutter is open.
+    shutter: f64,
 }
 
 impl Plan {
@@ -189,22 +200,25 @@ impl Plan {
 }
 
 /// The plan, and the layer times that show its frames.
-fn plan(in_data: &InData, now: f64, tick: f64, skip_repeats: bool) -> Result<(Vec<Option<f64>>, Plan), Error> {
+fn plan(in_data: &InData, now: f64, tick: f64, wanted: Wanted) -> Result<(Vec<Option<f64>>, Plan), Error> {
     let curve = Curve::read(in_data)?;
     let mut at = curve.value(now)?.clamp(0.0, curve.last as f64);
     if (at - at.round()).abs() < EXACT {
         at = at.round();
     }
     let frame = at.floor() as i32;
-    let (first, last) = if skip_repeats {
+    let passed = if wanted.blur > 0.0 { (curve.value(now + tick / 2.0)? - curve.value(now - tick / 2.0)?).abs() } else { 0.0 };
+    // Where the curve stands still, nothing moves and nothing is smeared.
+    let shutter = if passed > 1e-4 { passed * wanted.blur } else { 0.0 };
+    let (first, last) = if wanted.skip_repeats {
         (frame - NEAR, frame + NEAR)
     } else {
-        (frame, if at > frame as f64 { frame + 1 } else { frame })
+        (frame, if at > frame as f64 || shutter > 0.0 { frame + 1 } else { frame })
     };
     let times = (first.max(0)..=last.min(curve.last)).map(|f| curve.time_of(f, now, tick)).collect::<Result<Vec<_>, _>>()?;
     let found = times.iter().map(Option::is_some).collect();
-    let begin = if skip_repeats { curve.begin().unwrap_or(0) } else { 0 };
-    Ok((times, Plan { at, first: first.max(0), begin, found }))
+    let begin = if wanted.skip_repeats { curve.begin().unwrap_or(0) } else { 0 };
+    Ok((times, Plan { at, first: first.max(0), begin, found, shutter }))
 }
 
 /// Shows the clip at `plan.at`: a clip frame as it is, or the picture made between two of them.
@@ -246,15 +260,21 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
             Some(repeats::is_repeat(&known[&(k - 1)], &known[&k]))
         });
     }
-    let between = (plan.at - start as f64) / (end - start) as f64;
-    let pair = if between > 0.0 { layer(start)?.zip(layer(end)?) } else { None };
+    let mut between = (plan.at - start as f64) / (end - start) as f64;
+    let shutter = plan.shutter / (end - start) as f64;
+    let mut pair = if between > 0.0 || shutter > 0.0 { layer(start)?.zip(layer(end)?) } else { None };
+    if pair.is_none() && between == 0.0 && shutter > 0.0 && frame > 0 {
+        // The last clip frame moves on as it came.
+        between = 1.0;
+        pair = layer(frame - 1)?.zip(Some(shown.clone()));
+    }
     // After Effects wants the output asked for after the frames.
     let Some(mut output) = callbacks.checkout_output()? else { return Ok(Ok(())) };
     let size = |l: &Layer| (l.width(), l.height());
     let mut made = Ok(false);
     if let Some((first, second)) = pair {
         if size(&first) == size(&second) && size(&first) == size(&output) {
-            made = make::<T>(&first, &second, &mut output, between);
+            made = make::<T>(&first, &second, &mut output, between, shutter);
         }
     }
     if made != Ok(true) {
@@ -264,13 +284,13 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
 }
 
 /// Returns false when the frames belong to different shots, between which there is no picture.
-fn make<T: Channel>(first: &Layer, second: &Layer, output: &mut Layer, between: f64) -> Result<bool, String> {
+fn make<T: Channel>(first: &Layer, second: &Layer, output: &mut Layer, between: f64, shutter: f64) -> Result<bool, String> {
     // Returns whether the two frames belong to different shots.
     let run = |alpha: bool, output: &mut Layer| {
         let (a, b) = (pixels::read::<T>(first, alpha), pixels::read::<T>(second, alpha));
         let mut cut = false;
         ENGINE
-            .between(&a, &b, between as f32, |planes, stride, rest| {
+            .between(&a, &b, between as f32, shutter as f32, |planes, stride, rest| {
                 cut = !alpha && rest >= SCENE_CUT;
                 if !cut {
                     pixels::write::<T>(output, planes, stride, alpha);
@@ -292,6 +312,15 @@ impl AdobePluginGlobal for Plugin {
     fn params_setup(&self, params: &mut ae::Parameters<Params>, _: InData, _: OutData) -> Result<(), Error> {
         params.add(Params::RemoveDuplicates, "Remove duplicates", ae::CheckBoxDef::setup(|p| {
             p.set_default(false);
+        }))?;
+        // As in RSMB: 0.5 is a normal camera (180 degrees), 1 smears from one frame to the next.
+        params.add(Params::MotionBlur, "Motion blur", ae::FloatSliderDef::setup(|p| {
+            p.set_valid_min(0.0);
+            p.set_valid_max(4.0);
+            p.set_slider_min(0.0);
+            p.set_slider_max(2.0);
+            p.set_default(0.0);
+            p.set_precision(2);
         }))
     }
 
@@ -305,9 +334,12 @@ impl AdobePluginGlobal for Plugin {
                 let scale = in_data.time_scale() as f64;
                 let now = in_data.current_time() as f64 / scale;
                 let tick = in_data.time_step().unsigned_abs() as f64 / scale;
-                let skip_repeats = params.checkout(Params::RemoveDuplicates)?.as_checkbox()?.value();
-                let (times, plan) = plan(&in_data, now, tick, skip_repeats).unwrap_or_default();
-                extra.callbacks().guid_mix_in_ptr(&[plan.at, plan.first as f64, plan.begin as f64])?;
+                let wanted = Wanted {
+                    skip_repeats: params.checkout(Params::RemoveDuplicates)?.as_checkbox()?.value(),
+                    blur: params.checkout(Params::MotionBlur)?.as_float_slider()?.value(),
+                };
+                let (times, plan) = plan(&in_data, now, tick, wanted).unwrap_or_default();
+                extra.callbacks().guid_mix_in_ptr(&[plan.at, plan.first as f64, plan.begin as f64, plan.shutter])?;
                 let mut request = extra.output_request();
                 let tick = (tick * SCALE as f64) as i32;
                 let checkout = |id: u32, at: f64, request: &_| extra.callbacks().checkout_layer(0, id as i32, request, time(at).value, tick, SCALE);
@@ -326,7 +358,7 @@ impl AdobePluginGlobal for Plugin {
                 extra.set_result_rect(whole.into());
                 extra.set_max_result_rect(whole.into());
                 extra.set_returns_extra_pixels(true);
-                extra.set_pre_render_data((plan, skip_repeats));
+                extra.set_pre_render_data((plan, wanted.skip_repeats));
             }
             ae::Command::SmartRender { extra } => {
                 let Some((plan, skip_repeats)) = extra.pre_render_data::<(Plan, bool)>() else { return Ok(()) };

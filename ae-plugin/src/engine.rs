@@ -35,8 +35,8 @@ impl Picture {
 
 struct Loaded {
     environment: Environment,
-    /// One per picture size, the most recent last.
-    sessions: Vec<(usize, usize, Session)>,
+    /// One per picture size, with and without motion blur, the most recent last.
+    sessions: Vec<((usize, usize, bool), Session)>,
 }
 
 pub struct Engine(Mutex<Option<Loaded>>);
@@ -67,9 +67,10 @@ impl Engine {
         Self(Mutex::new(None))
     }
 
-    /// Makes the picture at `time` (0..1) between two frames and hands it to `take` as three
+    /// Makes the picture at `time` (0..1) between two frames, smeared by `shutter` times the
+    /// movement from the first to the second, and hands it to `take` as three
     /// planes with this line length. `take` also gets how far apart the frames stayed.
-    pub fn between(&self, first: &Picture, second: &Picture, time: f32, take: impl FnOnce([&[f16]; 3], usize, f32)) -> Result<(), Failure> {
+    pub fn between(&self, first: &Picture, second: &Picture, time: f32, shutter: f32, take: impl FnOnce([&[f16]; 3], usize, f32)) -> Result<(), Failure> {
         let (w, h) = (padded(first.width), padded(first.height));
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
@@ -77,7 +78,8 @@ impl Engine {
             *guard = Some(Loaded { environment, sessions: Vec::new() });
         }
         let loaded = guard.as_mut().unwrap();
-        match loaded.sessions.iter().position(|s| (s.0, s.1) == (w, h)) {
+        let kind = (w, h, shutter > 0.0);
+        match loaded.sessions.iter().position(|s| s.0 == kind) {
             Some(at) => {
                 let session = loaded.sessions.remove(at);
                 loaded.sessions.push(session);
@@ -95,18 +97,22 @@ impl Engine {
                         .with_performance_preference(PerformancePreference::HighPerformance)
                         .build()
                         .error_on_failure()])?
-                    .commit_from_file(folder().join("rife46.onnx"))?;
-                loaded.sessions.push((w, h, session));
+                    .commit_from_file(folder().join(if kind.2 { "rife46-blur.onnx" } else { "rife46.onnx" }))?;
+                loaded.sessions.push((kind, session));
             }
         }
-        let session = &mut loaded.sessions.last_mut().unwrap().2;
-        let time = [time];
+        let session = &mut loaded.sessions.last_mut().unwrap().1;
+        let (time, shutter) = ([time], [shutter]);
         let shape = [1, 3, h, w];
-        let made = session.run(ort::inputs![
+        let mut inputs = ort::inputs![
             "first" => TensorRef::from_array_view((shape, &first.data[..]))?,
             "second" => TensorRef::from_array_view((shape, &second.data[..]))?,
             "time" => TensorRef::from_array_view(([1usize, 1, 1, 1], &time[..]))?
-        ])?;
+        ];
+        if kind.2 {
+            inputs.push(("shutter".into(), TensorRef::from_array_view(([1usize, 1, 1, 1], &shutter[..]))?.into()));
+        }
+        let made = session.run(inputs)?;
         let (_, picture) = made["between"].try_extract_tensor::<f16>()?;
         let (_, rest) = made["rest"].try_extract_tensor::<f32>()?;
         let (red, others) = picture.split_at(w * h);
