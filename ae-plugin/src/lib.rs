@@ -26,8 +26,8 @@ static ENGINE: Engine = Engine::new();
 const SCALE: u32 = 120_000;
 /// Closer than this to a clip frame, the frame itself is shown, untouched.
 const EXACT: f64 = 0.01;
-/// Frames that stay further apart than this belong to different shots (Oniflow's own limit).
-const SCENE_CUT: f32 = 0.12;
+/// Frames whose lines match less than this belong to different shots.
+const SCENE_CUT: f32 = 0.44;
 
 fn time(seconds: f64) -> ae::Time {
     ae::Time { value: (seconds * SCALE as f64).round() as i32, scale: SCALE }

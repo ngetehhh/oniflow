@@ -15,6 +15,8 @@ pub struct Small {
     height: usize,
     colors: Vec<[f32; 3]>,
     gray: Vec<f32>,
+    /// The drawn lines: `gray` without its soft light and shade.
+    lines: Vec<f32>,
     hash: u64,
 }
 
@@ -39,12 +41,40 @@ impl Small {
                 *sum = sum.map(|v| v / (block * block) as f32);
             }
         });
-        let gray = colors.iter().map(|c| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]).collect();
+        let gray: Vec<f32> = colors.iter().map(|c| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]).collect();
+        let soft = soften(&soften(&gray, w, h), w, h);
+        let lines = gray.iter().zip(&soft).map(|(g, s)| g - s).collect();
         let mut hasher = DefaultHasher::new();
         (w, h).hash(&mut hasher);
         colors.iter().for_each(|c| c.map(f32::to_bits).hash(&mut hasher));
-        Self { width: w, height: h, colors, gray, hash: hasher.finish() }
+        Self { width: w, height: h, colors, gray, lines, hash: hasher.finish() }
     }
+}
+
+/// The mean of the 7x7 pixels around each one.
+fn soften(from: &[f32], w: usize, h: usize) -> Vec<f32> {
+    const REACH: usize = 3;
+    let run = |from: &[f32], count: usize, length: usize, next: usize, line: usize| {
+        let mut out = vec![0f32; from.len()];
+        for l in 0..count {
+            let at = |i: usize| l * line + i * next;
+            let mut sum: f32 = (0..REACH.min(length)).map(|i| from[at(i)]).sum();
+            let mut n = REACH.min(length);
+            for i in 0..length {
+                if i + REACH < length {
+                    sum += from[at(i + REACH)];
+                    n += 1;
+                }
+                if i > REACH {
+                    sum -= from[at(i - REACH - 1)];
+                    n -= 1;
+                }
+                out[at(i)] = sum / n as f32;
+            }
+        }
+        out
+    };
+    run(&run(from, h, w, 1, w), w, h, w, 1)
 }
 
 /// Mean difference to `b` after moving `a`; large differences count as one size, so that a
@@ -133,6 +163,48 @@ fn explained(a: &Small, b: &Small, camera: (f32, f32)) -> bool {
     })
 }
 
+/// The drawn lines stayed the same (or moved along with the camera), and only something soft like
+/// smoke, light or glitter moves over them. Measured on a face held for 3 frames behind smoke:
+/// up to 0.017 per tile in the repeats; the faintest new drawings of three clips start at 0.055.
+fn same_lines(a: &Small, b: &Small, camera: (f32, f32)) -> bool {
+    const FAINT: f32 = 0.025;
+    /// More than this is a flash or a fade, which has to stay.
+    const LIGHT: f32 = 0.015;
+    let (w, h) = (a.width, a.height);
+    let side = camera.0.abs() as usize + 1;
+    let still = camera == (0.0, 0.0);
+    // Per tile: changed lines, all lines, changed light.
+    let tiles: Vec<[f32; 3]> = (0..h / TILE).into_par_iter().flat_map_iter(|row| {
+        let mut sums = vec![[0f32; 3]; w / TILE];
+        for y in row * TILE..(row + 1) * TILE {
+            for x in side..(w - side).min(sums.len() * TILE) {
+                let i = y * w + x;
+                let (mut line, mut light) = ((a.lines[i] - b.lines[i]).abs(), (a.gray[i] - b.gray[i]).abs());
+                if !still {
+                    let near = |from: &[f32]| {
+                        let (px, py) = (x as f32 - camera.0, (y as f32 - camera.1).clamp(0.0, h as f32 - 1.001));
+                        let (x0, y0) = (px as usize, py as usize);
+                        let (rx, ry, at) = (px - x0 as f32, py - y0 as f32, y0 * w + x0);
+                        (from[at] * (1.0 - rx) + from[at + 1] * rx) * (1.0 - ry) + (from[at + w] * (1.0 - rx) + from[at + w + 1] * rx) * ry
+                    };
+                    line = line.min((near(&a.lines) - b.lines[i]).abs());
+                    light = light.min((near(&a.gray) - b.gray[i]).abs());
+                }
+                let sum = &mut sums[x / TILE];
+                sum[0] += line;
+                sum[1] += b.lines[i].abs();
+                sum[2] += light;
+            }
+        }
+        sums.into_iter().map(|s| s.map(|v| v / (TILE * TILE) as f32))
+    }).collect();
+    // In a dark or pale picture new drawings change less, too.
+    let mut contrast: Vec<f32> = tiles.iter().map(|t| t[1]).collect();
+    contrast.sort_unstable_by(f32::total_cmp);
+    let limit = (0.3 * contrast[contrast.len() * 95 / 100]).min(FAINT).max(SAME);
+    tiles.iter().all(|t| t[0] <= limit) && tiles.iter().map(|t| t[2]).sum::<f32>() / tiles.len() as f32 <= LIGHT
+}
+
 static KNOWN: Mutex<Option<HashMap<(u64, u64), bool>>> = Mutex::new(None);
 
 /// Whether `b`, the frame after `a`, still shows the same drawings.
@@ -147,7 +219,8 @@ pub fn is_repeat(a: &Small, b: &Small) -> bool {
     if let Some(known) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&key) {
         return *known;
     }
-    let repeat = explained(a, b, (0.0, 0.0)) || explained(a, b, camera(a, b));
+    let still = |a, b, camera| explained(a, b, camera) || same_lines(a, b, camera);
+    let repeat = still(a, b, (0.0, 0.0)) || still(a, b, camera(a, b));
     let mut guard = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = guard.get_or_insert_default();
     if known.len() > 20_000 {

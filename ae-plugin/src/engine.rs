@@ -71,7 +71,7 @@ impl Engine {
     /// movement from the first to the second. With `middle`, a clip frame between them and how far
     /// it still has to move (0..1), that is the picture and the two only give
     /// the movement. Hands it to `take` as three
-    /// planes with this line length. `take` also gets how far apart the frames stayed.
+    /// planes with this line length. `take` also gets the share of their lines that do not match.
     pub fn between(&self, first: &Picture, second: &Picture, time: f32, shutter: f32, middle: Option<(&Picture, f32)>, take: impl FnOnce([&[f16]; 3], usize, f32)) -> Result<(), Failure> {
         let (w, h) = (padded(first.width), padded(first.height));
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -99,7 +99,7 @@ impl Engine {
                         .with_performance_preference(PerformancePreference::HighPerformance)
                         .build()
                         .error_on_failure()])?
-                    .commit_from_file(folder().join(if kind.2 { "rife46-motion.onnx" } else { "rife46.onnx" }))?;
+                    .commit_from_file(folder().join(if kind.2 { "between-blur.onnx" } else { "between.onnx" }))?;
                 loaded.sessions.push((kind, session));
             }
         }
