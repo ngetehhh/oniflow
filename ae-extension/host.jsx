@@ -375,8 +375,8 @@ function oni_hasRamp() {
     for (var i = 0; i < app.effects.length; i++) {
         if (app.effects[i].matchName === ONI_RAMP) return oni_json({ installed: true });
     }
-    // The effect needs After Effects 2024 or newer.
-    return oni_json({ installed: false, possible: parseInt(app.version, 10) >= 24 });
+    // Only After Effects 2025 was tested with the effect so far (AE_EFFECT_VERSIONS in the app).
+    return oni_json({ installed: false, possible: parseInt(app.version, 10) === 25 });
 }
 
 // Put Time Remap keyframes at the first and last visible frame of the cut. After Effects puts them
