@@ -21,7 +21,7 @@ import numpy as np
 
 from engine_video import (
     EngineError, color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, read_video,
-    run_image_program,
+    run_image_program, video_details,
 )
 
 FOLDER = Path(__file__).resolve().parent / "rife-vulkan"
@@ -38,6 +38,8 @@ parser = argparse.ArgumentParser(description="RIFE 4.6 frame interpolation on Vu
 parser.add_argument("--video")
 parser.add_argument("--output")
 parser.add_argument("--batch-manifest", dest="batch_manifest")
+parser.add_argument("--batch-start", dest="batch_start", type=int, default=1,
+                    help="number of the first job of the manifest to do")
 parser.add_argument("--fps", type=float)
 parser.add_argument("--multi", type=int, default=2)
 parser.add_argument("--scale", type=float, default=1.0, help="0.5 or less estimates motion at half resolution")
@@ -123,10 +125,8 @@ def interpolate(frames, grid, args, workspace, on_image):
 
 
 def process_video(args):
-    capture = cv2.VideoCapture(args.video)
-    source_fps = capture.get(cv2.CAP_PROP_FPS)
-    total_pairs = max(int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) - 1, 1)
-    capture.release()
+    details = video_details(args.video)
+    source_fps, total_pairs = details.fps, max(details.frames - 1, 1)
     fps = args.fps or source_fps * args.multi
     step = output_frame_step(source_fps, fps, args.multi)
     grid = time_grid(step)
@@ -233,7 +233,7 @@ def main():
         process_video(args)
         return
     jobs = json.loads(Path(args.batch_manifest).read_text(encoding="utf-8"))
-    for number, job in enumerate(jobs, 1):
+    for number, job in enumerate(jobs[args.batch_start - 1:], args.batch_start):
         print(f"VFI_BATCH_ITEM {number} {len(jobs)}", flush=True)
         job_args = copy.copy(args)
         for key, value in job.items():

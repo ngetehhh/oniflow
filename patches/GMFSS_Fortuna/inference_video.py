@@ -9,7 +9,7 @@ import torch
 import argparse
 import numpy as np
 
-from engine_video import FFMPEG_EXE, color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, read_video, skvideo
+from engine_video import FFMPEG_EXE, EngineError, color_change, drawings, is_scene_cut, open_video_writer, output_frame_step, read_video, video_details
 from tqdm import tqdm
 from torch.nn import functional as F
 import warnings
@@ -80,6 +80,8 @@ parser.add_argument('--video', dest='video', type=str, default=None)
 parser.add_argument('--output', dest='output', type=str, default=None)
 parser.add_argument('--batch-manifest', dest='batch_manifest', type=str, default=None,
                     help='JSON manifest with video/output/fps/multi/scale jobs processed after one model load')
+parser.add_argument('--batch-start', dest='batch_start', type=int, default=1,
+                    help='number of the first job of the manifest to do')
 parser.add_argument('--img', dest='img', type=str, default=None)
 parser.add_argument('--montage', dest='montage', action='store_true', help='montage origin video')
 parser.add_argument('--model', dest='modelDir', type=str, default='train_log', help='directory with trained model files')
@@ -322,10 +324,8 @@ def process_video(user_args):
     global args, h, w, padding, left, vid_out
     args = user_args
     if not args.video is None:
-        videoCapture = cv2.VideoCapture(args.video)
-        fps = videoCapture.get(cv2.CAP_PROP_FPS)
-        tot_frame = videoCapture.get(cv2.CAP_PROP_FRAME_COUNT)
-        videoCapture.release()
+        details = video_details(args.video)
+        fps, tot_frame = details.fps, details.frames
         if args.fps is None:
             fpsNotAssigned = True
             args.fps = fps * args.multi
@@ -509,13 +509,17 @@ def build_job_args(base_args, job):
         job_args.png = True
     return job_args
 
-if args.batch_manifest:
-    with open(args.batch_manifest, 'r', encoding='utf-8') as handle:
-        jobs = json.load(handle)
-    if not isinstance(jobs, list) or not jobs:
-        raise ValueError('Batch manifest must contain a non-empty list of jobs')
-    for index, job in enumerate(jobs, start=1):
-        print('VFI_BATCH_ITEM {} {}'.format(index, len(jobs)), flush=True)
-        process_video(build_job_args(args, job))
-else:
-    process_video(args)
+try:
+    if args.batch_manifest:
+        with open(args.batch_manifest, 'r', encoding='utf-8') as handle:
+            jobs = json.load(handle)
+        if not isinstance(jobs, list) or not jobs:
+            raise ValueError('Batch manifest must contain a non-empty list of jobs')
+        for index, job in enumerate(jobs[args.batch_start - 1:], start=args.batch_start):
+            print('VFI_BATCH_ITEM {} {}'.format(index, len(jobs)), flush=True)
+            process_video(build_job_args(args, job))
+    else:
+        process_video(args)
+except EngineError as exc:
+    print('ERROR: {}'.format(exc), flush=True)
+    raise SystemExit(3)

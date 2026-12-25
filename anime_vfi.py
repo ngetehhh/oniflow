@@ -45,6 +45,10 @@ class VideoInfo:
     pixel_format: str
     has_audio: bool
     has_subtitles: bool
+    stream_index: int = 0
+    pixel_shape: str = "1:1"  # width to height of one pixel; DVD video is not square
+    start_offset: float = 0.0  # seconds from the start of the file to the first picture
+    subtitle_codecs: tuple[str, ...] = ()
 
 
 def backend_label(backend: str) -> str:
@@ -125,6 +129,13 @@ def run_command(
     if return_code:
         raise subprocess.CalledProcessError(return_code, command, output=combined_output)
     return subprocess.CompletedProcess(command, return_code, stdout=combined_output, stderr=None)
+
+
+def failure_reason(exc: Exception) -> str:
+    """What to tell the user: what a failed program said last, not its whole command."""
+    lines = [line.strip() for line in str(getattr(exc, "output", None) or "").splitlines() if line.strip()]
+    said = [line.removeprefix("ERROR:").strip() for line in lines if line.startswith("ERROR:")]
+    return (said or [line for line in lines if "%|" not in line] or [str(exc)])[-1]
 
 
 def require_tool(name: str) -> str:
@@ -213,16 +224,28 @@ def probe_video(path: Path) -> VideoInfo:
             details = "\n" + details[-1200:]
         raise PipelineError(f"ffprobe gagal membaca video: {path}{details}") from exc
     data = json.loads(result.stdout)
-    video = next((s for s in data["streams"] if s["codec_type"] == "video"), None)
+    # Cover art also counts as a video stream.
+    video = next((s for s in data["streams"] if s["codec_type"] == "video"
+                  and not s.get("disposition", {}).get("attached_pic")), None)
     if not video:
         raise PipelineError("Input tidak memiliki stream video.")
     duration = float(video.get("duration") or data["format"].get("duration") or 0)
     fps = parse_rate(video.get("avg_frame_rate") or video["r_frame_rate"])
     frame_count = int(video.get("nb_frames") or round(duration * fps))
     types = {stream["codec_type"] for stream in data["streams"]}
+    width, height = int(video["width"]), int(video["height"])
+    if not width or not height:
+        raise PipelineError(f"No picture of this video can be read, it is damaged: {path}")
+    pixel_shape = video.get("sample_aspect_ratio", "1:1")
+    if pixel_shape.startswith("0:") or pixel_shape == "N/A":
+        pixel_shape = "1:1"
+    rotation = next((side["rotation"] for side in video.get("side_data_list", []) if "rotation" in side), 0)
+    if round(abs(rotation) / 90) % 2:  # phones store upright videos on their side
+        width, height = height, width
+        pixel_shape = ":".join(reversed(pixel_shape.split(":")))
     return VideoInfo(
-        width=int(video["width"]),
-        height=int(video["height"]),
+        width=width,
+        height=height,
         fps=fps,
         duration=duration,
         frame_count=frame_count,
@@ -230,6 +253,10 @@ def probe_video(path: Path) -> VideoInfo:
         pixel_format=video.get("pix_fmt", "unknown"),
         has_audio="audio" in types,
         has_subtitles="subtitle" in types,
+        stream_index=video["index"],
+        pixel_shape=pixel_shape,
+        start_offset=max(0.0, float(video.get("start_time") or 0) - float(data["format"].get("start_time") or 0)),
+        subtitle_codecs=tuple(s.get("codec_name", "") for s in data["streams"] if s["codec_type"] == "subtitle"),
     )
 
 
@@ -448,6 +475,9 @@ def mux_final(
         str(silent_video),
     ]
     if source_available:
+        if source_info.start_offset > 0.03:
+            # The new video starts at its first picture, so the sound starts there too.
+            command.extend(["-ss", f"{source_info.start_offset:.6f}"])
         command.extend(["-i", str(source)])
     elif not mute_audio or preserve_metadata:
         print("VFI_NOTICE source video is unavailable during mux; output will omit source audio and metadata", flush=True)
@@ -500,16 +530,19 @@ def mux_final(
     target_width, target_height = video_size(source_info)
     if (silent_info.width, silent_info.height) != (target_width, target_height):
         video_filters.append(f"scale={target_width}:{target_height}:flags=lanczos")
-    if slow_motion:
-        output_fps = source_info.fps
+    if source_info.pixel_shape != "1:1":
+        video_filters.append(f"setsar={source_info.pixel_shape.replace(':', '/')}")
+    if slow_motion:  # the same frames, shown longer
         video_filters.append(f"setpts={slow_motion_factor}*PTS")
-        command.extend(["-r", exact_rate(output_fps)])
+        command.extend(["-r", exact_rate(silent_info.fps / slow_motion_factor)])
     if video_filters:
         command.extend(["-filter:v", ",".join(video_filters)])
     if not mute_audio and source_available:
         command.extend(["-map", "1:a?"])
     if preserve_metadata and source_available:
         command.extend(["-map_metadata", "1"])
+    if slow_motion or not preserve_metadata:
+        command.extend(["-map_chapters", "-1"])
     if mute_audio or not source_available:
         command.append("-an")
         if is_mp4:
@@ -523,6 +556,10 @@ def mux_final(
     else:
         if preserve_subtitles and not slow_motion:
             command.extend(["-map", "1:s?", "-c:s", "copy"])
+            for number, subtitle_codec in enumerate(source_info.subtitle_codecs):
+                if subtitle_codec == "mov_text":  # MP4's own kind, which MKV cannot hold
+                    command.extend([f"-c:s:{number}", "srt"])
+            command.extend(["-map", "1:t?"])  # the fonts of the subtitles
         command.extend(["-c:a", "copy" if audio.get("copy_for_mkv", True) else "aac"])
     # Keep every interpolated frame: end at the video's length rather than at
     # the shortest stream, which cut the video when the audio was shorter.
@@ -837,7 +874,7 @@ def interpolate_gmfss_batch(
                     motion_profile, remove_duplicates, upscale_factor,
                 )
             except (PipelineError, subprocess.CalledProcessError) as exc:
-                failed.append(f"{input_path.name}: {exc}")
+                failed.append(f"{input_path.name}: {failure_reason(exc)}")
                 print(f"VFI_NOTICE {failed[-1]}", flush=True)
                 continue
             print(f"VFI_BATCH_DONE {number} {len(jobs)}", flush=True)
@@ -922,19 +959,46 @@ def interpolate_gmfss_batch(
 
         # Each clip is saved as soon as the engine moves on to the next one, while it works on
         # that, so stopping a long queue keeps every clip that was finished.
-        finished: list[Future[None]] = []
+        finished: dict[int, Future[None]] = {}
+        errors: dict[int, Exception] = {}
+        start = 0
         with ThreadPoolExecutor(max_workers=1) as saver:
+            while start < len(prepared):
+                working = -1  # the clip the engine is on
 
-            def on_line(line: str) -> None:
-                match = BATCH_ITEM_RE.search(line)
-                if match and int(match[1]) > 1:
-                    finished.append(saver.submit(finish, int(match[1]) - 2))
+                def on_line(line: str) -> None:
+                    nonlocal working
+                    match = BATCH_ITEM_RE.search(line)
+                    if match:
+                        working = int(match[1]) - 1
+                        if working > start:
+                            finished[working - 1] = saver.submit(finish, working - 1)
 
-            run_command(command, cwd=cwd, on_line=on_line)
-            finished.append(saver.submit(finish, len(prepared) - 1))
-        errors = [(prepared[index][0].name, saved.exception()) for index, saved in enumerate(finished) if saved.exception()]
+                try:
+                    run_command([*command, "--batch-start", str(start + 1)], cwd=cwd, on_line=on_line)
+                    finished[working] = saver.submit(finish, working)
+                    break
+                except subprocess.CalledProcessError:
+                    if working < 0:
+                        raise  # The engine itself does not start.
+                # One clip must not stop the others. It gets another try by itself, with the lighter
+                # settings for graphics cards that ran out of memory, and the engine starts again after it.
+                input_path, output_path, target_fps = jobs[working]
+                print(f"VFI_NOTICE {input_path.name} failed; trying it by itself", flush=True)
+                try:
+                    interpolate_gmfss(
+                        input_path, output_path, target_fps, config, backend, mode, scale, scene_threshold,
+                        static_threshold, temp_root, keep_temp, slow_motion_factor, uhd_mode, throttle_ms,
+                        motion_profile, remove_duplicates,
+                    )
+                    print(f"VFI_BATCH_DONE {working + 1} {len(prepared)}", flush=True)
+                except (PipelineError, subprocess.CalledProcessError) as exc:
+                    errors[working] = exc
+                    print(f"VFI_NOTICE {input_path.name} was skipped: {failure_reason(exc)}", flush=True)
+                start = working + 1
+        errors.update({index: saved.exception() for index, saved in finished.items() if saved.exception()})
         if errors:
-            raise PipelineError("; ".join(f"{name}: {error}" for name, error in errors))
+            raise PipelineError("; ".join(f"{prepared[index][0].name}: {failure_reason(errors[index])}" for index in sorted(errors)))
         if keep_temp:
             print(f"File sementara batch dipertahankan: {batch_temp}")
     finally:
@@ -1155,7 +1219,7 @@ def main() -> int:
                 )
         return 0
     except (PipelineError, subprocess.CalledProcessError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {failure_reason(exc)}", file=sys.stderr)
         return 1
 
 

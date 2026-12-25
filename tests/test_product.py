@@ -237,7 +237,6 @@ class ProductTests(unittest.TestCase):
         union = (backend / "model" / "GMFSS_infer_u.py").read_text(encoding="utf-8")
         base = (backend / "model" / "GMFSS_infer_b.py").read_text(encoding="utf-8")
         self.assertNotIn("os.system(", inference)
-        self.assertIn("skvideo.setFFmpegPath(str(TOOLS_DIR))", video)
         self.assertIn('os.environ["PATH"] = str(TOOLS_DIR)', video)
         self.assertIn('FFMPEG_EXE if FFMPEG_EXE.is_file() else "ffmpeg"', inference)
         self.assertIn("--object-protection", inference)
@@ -931,7 +930,7 @@ class DuplicateFrameTests(unittest.TestCase):
 
     def test_result_keeps_the_colors_of_the_source(self):
         def stored(**video):
-            with patch.object(self.engine.skvideo.io, "ffprobe", return_value={"video": {f"@{k}": v for k, v in video.items()}}):
+            with patch.object(self.engine, "video_stream", return_value=video):
                 return self.engine.color_filter("a.mp4")
 
         hd = stored(pix_fmt="yuv420p", color_space="bt709", color_primaries="bt709", color_transfer="bt709")
@@ -941,6 +940,13 @@ class DuplicateFrameTests(unittest.TestCase):
         self.assertIn("out_color_matrix=bt601", plain)
         self.assertIn("colorspace=unknown:color_primaries=unknown:color_trc=unknown", plain)
         self.assertIn("colorspace=bt709", stored(pix_fmt="gbrp", color_space="gbr"))
+
+    def test_only_videos_with_uneven_times_are_evened_out(self):
+        even = [round(index * 1000 / 23.976) / 1000 for index in range(2000)]
+        self.assertEqual(self.engine.uneven_length(even, 23.976), 0)
+        self.assertEqual(self.engine.uneven_length(even, 24.1), 0)  # a frame rate that is slightly off
+        self.assertEqual(self.engine.uneven_length([*range(12), 15, 20, 25, 30, 35], 1), 36)
+        self.assertEqual(self.engine.uneven_length([0, 1, 2, 90000], 1), 0)  # broken times
 
     def test_full_animation_is_untouched(self):
         self.assertEqual(self.positions([0, 1, 2, 3], "strong"), [0, 1, 2, 3])

@@ -2,20 +2,17 @@
 
 Kept free of PyTorch: PCs that only run RIFE Vulkan do not have it installed.
 """
+import json
 import os
 import re
 import subprocess
+from collections import namedtuple
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
 import numpy as np
-
-# scikit-video still references aliases removed from modern NumPy.
-np.float = float
-np.int = int
-
-import skvideo
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TOOLS_DIR = PROJECT_ROOT / "tools"
@@ -23,9 +20,6 @@ FFMPEG_EXE = TOOLS_DIR / "ffmpeg.exe"
 FFPROBE_EXE = TOOLS_DIR / "ffprobe.exe"
 if FFMPEG_EXE.is_file() and FFPROBE_EXE.is_file():
     os.environ["PATH"] = str(TOOLS_DIR) + os.pathsep + os.environ.get("PATH", "")
-    skvideo.setFFmpegPath(str(TOOLS_DIR))
-
-import skvideo.io
 
 # The intermediate is re-encoded by Oniflow's mux step, so it must be close to
 # lossless: OpenCV's mp4v writer cost about 2.5 VMAF points in the final file.
@@ -35,32 +29,36 @@ INTERMEDIATE_ENCODERS = (
     ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "8", "-qp_p", "8"],
     ["-c:v", "mpeg4", "-q:v", "1", "-qmin", "1"],  # on the processor; x264 is not in the LGPL FFmpeg
 )
-_intermediate_encoder = None
+_intermediate_encoders = {}  # by picture size
 
 
 def ffmpeg_command():
     return str(FFMPEG_EXE) if FFMPEG_EXE.is_file() else "ffmpeg"
 
 
-def pick_intermediate_encoder():
-    """First encoder from INTERMEDIATE_ENCODERS that works here, else None."""
-    global _intermediate_encoder
-    if _intermediate_encoder is None:
-        _intermediate_encoder = []
+def ffprobe_command():
+    return str(FFPROBE_EXE) if FFPROBE_EXE.is_file() else "ffprobe"
+
+
+def pick_intermediate_encoder(width, height):
+    """First encoder from INTERMEDIATE_ENCODERS that works here at this size, else None."""
+    size = f"{width}x{height}"
+    if size not in _intermediate_encoders:
+        _intermediate_encoders[size] = None
         for encoder in INTERMEDIATE_ENCODERS:
-            probe = [ffmpeg_command(), "-v", "error", "-f", "lavfi", "-i", "color=black:s=1280x720:d=0.1",
+            probe = [ffmpeg_command(), "-v", "error", "-f", "lavfi", "-i", f"color=black:s={size}:d=0.1",
                      *encoder, "-pix_fmt", "yuv420p", "-f", "null", "-"]
             try:
                 result = subprocess.run(probe, capture_output=True, timeout=60, text=True, errors="replace")
             except (OSError, subprocess.TimeoutExpired):
                 break
             if result.returncode == 0:
-                _intermediate_encoder = encoder
+                _intermediate_encoders[size] = encoder
                 print(f"VFI_NOTICE intermediate encoder: {encoder[1]}", flush=True)
                 break
             reason = next((line for line in result.stderr.splitlines() if line.strip()), "no message")
             print(f"VFI_NOTICE {encoder[1]} is not usable here: {reason.strip()[:160]}", flush=True)
-    return _intermediate_encoder or None
+    return _intermediate_encoders[size]
 
 
 def exact_rate(fps):
@@ -90,23 +88,105 @@ COLOR_LABELS = {
 }
 
 
+def ffprobe(path, *options):
+    result = subprocess.run([ffprobe_command(), "-v", "error", *options, "-of", "json", str(path)],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return json.loads(result.stdout or "{}")
+
+
+@lru_cache(maxsize=4)
+def video_stream(path):
+    """ffprobe's description of the video to read. Cover art also counts as a video stream."""
+    streams = ffprobe(path, "-show_streams").get("streams", [])
+    return next((stream for stream in streams if stream.get("codec_type") == "video"
+                 and not stream.get("disposition", {}).get("attached_pic")), {})
+
+
+def uneven_length(times, fps):
+    """Frames at a constant rate that a video with uneven frame times fills, 0 when they are even.
+    times: when each frame is shown, in seconds."""
+    if len(times) < 3 or fps <= 0:
+        return 0
+    times = np.sort(np.asarray(times, dtype=np.float64)) - min(times)
+    steps = np.diff(times)
+    usual = np.median(steps)
+    uneven = np.abs(steps - usual) > max(0.2 * usual, 0.002)  # containers round to milliseconds
+    drift = np.abs(times - np.arange(len(times)) / fps)
+    length = round(times[-1] * fps) + 1
+    if not uneven.any() or drift.max() <= 1.5 / fps or length > 10 * len(times):
+        return 0  # ten times longer: broken times, not a video that stands still
+    return length
+
+
+VideoDetails = namedtuple("VideoDetails", "stream width height fps frames uneven")
+
+
+@lru_cache(maxsize=4)
+def video_details(path):
+    """What read_video gives for a video: its stream, size as shown, frame rate and frame count."""
+    video = video_stream(path)
+    if not video:
+        raise EngineError(f"There is no video in {path}")
+    width, height = int(video["width"]), int(video["height"])
+    rotation = next((data["rotation"] for data in video.get("side_data_list", []) if "rotation" in data), 0)
+    if round(abs(rotation) / 90) % 2:  # phones store upright videos on their side
+        width, height = height, width
+    rates = (video.get("avg_frame_rate", "0/0"), video.get("r_frame_rate", "0/0"))
+    rate = next((rate for rate in rates if not rate.startswith("0/") and not rate.endswith("/0")), "25/1")
+    fps = float(Fraction(rate))
+    packets = ffprobe(path, "-select_streams", str(video["index"]), "-show_entries", "packet=pts_time,flags").get("packets", [])
+    packets = [packet for packet in packets if "D" not in packet.get("flags", "")]
+    times = [float(packet["pts_time"]) for packet in packets if "pts_time" in packet]
+    length = uneven_length(times, fps) if len(times) == len(packets) else 0
+    return VideoDetails(video["index"], width, height, fps, length or len(packets), bool(length))
+
+
 def read_video(path):
-    """The video's frames as RGB."""
-    return skvideo.io.vreader(str(path), outputdict={"-vf": f"scale={EXACT_COLORS},format=rgb24"})
+    """The video's frames as RGB, turned the way players show them and evenly spaced in time."""
+    details = video_details(path)
+    # The fps filter leaves out a last frame without a length, so it is held a little and cut to size.
+    even = f"fps={exact_rate(details.fps)},tpad=stop=2:stop_mode=clone," if details.uneven else ""
+    if even:
+        print("VFI_NOTICE the video has a variable frame rate; reading it at a constant "
+              f"{details.fps:.3f} fps", flush=True)
+    process = subprocess.Popen(
+        [ffmpeg_command(), "-v", "error", "-nostdin", "-i", str(path), "-map", f"0:{details.stream}",
+         "-vf", f"{even}scale={details.width}:{details.height}:{EXACT_COLORS},format=rgb24",
+         "-fps_mode", "passthrough", "-enc_time_base", "filter", *(["-frames:v", str(details.frames)] if details.uneven else []), "-f", "rawvideo", "-"],
+        stdout=subprocess.PIPE, bufsize=0)
+    size = details.width * details.height * 3
+    try:
+        frames = 0
+        while True:
+            data = bytearray(size)
+            view, filled = memoryview(data), 0
+            while filled < size:
+                count = process.stdout.readinto(view[filled:])
+                if not count:
+                    if not frames:
+                        raise EngineError(f"No picture of this video can be read, it is damaged: {path}")
+                    return
+                filled += count
+            frames += 1
+            yield np.frombuffer(data, np.uint8).reshape(details.height, details.width, 3)
+    finally:
+        process.stdout.close()
+        process.kill()
+        process.wait()
 
 
 def color_filter(source):
     """Filter that stores RGB frames with the colour matrix and labels of the source video, so
     players show the same colours. FFmpeg reads a video without a label as BT.601; written back
     the same way, and without a label, it also keeps its values."""
-    video = skvideo.io.ffprobe(str(source)).get("video", {})
-    space = video.get("@color_space", "unknown")
-    rgb = video.get("@pix_fmt", "").startswith(("gbr", "rgb", "bgr", "argb", "abgr"))
+    video = video_stream(source)
+    space = video.get("color_space", "unknown")
+    rgb = video.get("pix_fmt", "").startswith(("gbr", "rgb", "bgr", "argb", "abgr"))
     if rgb or space not in COLOR_MATRICES and space not in ("unknown", "unspecified"):
         space = "bt709"
     labels = {"colorspace": space if space in COLOR_MATRICES else "unknown"}
     for name, option in (("color_primaries", "color_primaries"), ("color_transfer", "color_trc")):
-        value = video.get("@" + name)
+        value = video.get(name)
         labels[option] = value if value in COLOR_LABELS[name] else "unknown"
     return (f"scale=out_color_matrix={COLOR_MATRICES.get(space, 'bt601')}:out_range=tv:{EXACT_COLORS},format=yuv420p,"
             f"setparams=range=tv:" + ":".join(f"{option}={value}" for option, value in labels.items()))
@@ -143,7 +223,7 @@ class PipeVideoWriter:
 
 def open_video_writer(path, fps, width, height, fourcc, source):
     """Writer for the engine's result; source is the video whose colours it keeps."""
-    encoder = pick_intermediate_encoder()
+    encoder = pick_intermediate_encoder(width - width % 2, height - height % 2)
     if encoder is None:
         print("VFI_NOTICE ffmpeg intermediate encoder unavailable; using OpenCV mp4v", flush=True)
         return cv2.VideoWriter(path, fourcc, fps, (width, height))

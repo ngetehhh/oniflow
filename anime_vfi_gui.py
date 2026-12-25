@@ -1335,8 +1335,8 @@ def load_settings() -> dict[str, object]:
             settings.update(json.loads(source.read_text(encoding="utf-8")))
             if source == LEGACY_SETTINGS_PATH:
                 save_settings_file(settings)
-        except (OSError, json.JSONDecodeError):
-            pass
+        except (OSError, ValueError, TypeError):  # a damaged file: start with the defaults
+            settings = dict(DEFAULT_SETTINGS)
     if settings["scene_threshold"] == LEGACY_SCENE_THRESHOLD:
         # 0.32 was the default for the old plain frame-difference check;
         # the motion-compensated check uses a different scale.
@@ -1453,7 +1453,7 @@ def cut_preview_clip(source: Path, target: Path) -> None:
     command = [
         str(ffmpeg) if ffmpeg.is_file() else "ffmpeg", "-v", "error", "-y",
         "-ss", f"{start:.3f}", "-i", str(source), "-t", str(PREVIEW_SECONDS),
-        "-map", "0:v:0", "-an", "-sn", "-dn", "-c:v", "ffv1", "-level", "3", str(target),
+        "-map", f"0:{info.stream_index}", "-an", "-sn", "-dn", "-c:v", "ffv1", "-level", "3", str(target),
     ]
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -1967,6 +1967,7 @@ class AnimeVfiPro:
         self.multiplier = ctk.StringVar(value=str(self.settings["default_multiplier"]))
         self.custom_fps = ctk.StringVar(value="60")
         self.output_dir = ctk.StringVar(value="")
+        self.automatic_output = ""  # the folder add_paths filled in, to tell it from one the user chose
         self.quality = ctk.StringVar(value=str(self.settings["default_interpolation_quality"]))
         self.slow_motion = ctk.StringVar(value=str(self.settings["default_slow_motion"]))
         self.duplicate_frames = ctk.StringVar(value=str(self.settings["default_duplicate_frames"]))
@@ -3410,9 +3411,11 @@ class AnimeVfiPro:
         self.add_paths([Path(path) for path in self.root.tk.splitlist(event.data)])
 
     def add_paths(self, paths: list[Path]) -> None:
-        if paths:
+        current = self.output_dir.get().strip()
+        if paths and (not current or current == self.automatic_output and not self.items):
             first_path = paths[0].resolve()
-            self.output_dir.set(str(first_path if first_path.is_dir() else first_path.parent))
+            self.automatic_output = str(first_path if first_path.is_dir() else first_path.parent)
+            self.output_dir.set(self.automatic_output)
         candidates: list[Path] = []
         for path in paths:
             candidates.extend(path.iterdir() if path.is_dir() else [path])
@@ -3648,6 +3651,10 @@ class AnimeVfiPro:
                 item.status = "Queued"
             self._render_process_status()
         self._set_job_running(True)
+        self.progress.set(0)  # not the end of the job before
+        self._light_progress(False)
+        self.progress_text.set("0%")
+        self.eta_text.set("ETA --:--")
         job_config = {
             "backend": next(
                 (backend for backend, label in self.backend_labels.items() if label == self.model_name.get()),
@@ -3746,6 +3753,8 @@ class AnimeVfiPro:
                         env=engine_environment(),
                         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
                     )
+                    if self.cancelled:  # while the clips were being read, before there was a process to stop
+                        self._stop_process()
                     assert self.process.stdout
                     for line in self.process.stdout:
                         clean = line.strip()
@@ -3831,6 +3840,8 @@ class AnimeVfiPro:
                     env=engine_environment(),
                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
                 )
+                if self.cancelled:
+                    self._stop_process()
                 assert self.process.stdout
                 for line in self.process.stdout:
                     clean = line.strip()
@@ -4560,9 +4571,13 @@ try {
     def cancel(self) -> None:
         self.cancelled = True
         self.status.set("Stopping process...")
-        if self.process and self.process.poll() is None:
+        self._stop_process()
+
+    def _stop_process(self) -> None:
+        process = self.process
+        if process and process.poll() is None:
             subprocess.run(
-                ["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                 capture_output=True,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )

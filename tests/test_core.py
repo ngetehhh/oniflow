@@ -165,11 +165,12 @@ class CoreTests(unittest.TestCase):
         config = {"gmfss_anime": {"command": ["python", "engine.py", "--output", "{output}"]}}
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            jobs = [(root / f"{n}.mp4", root / f"{n}-out.mp4", 48.0) for n in (1, 2, 3)]
+            jobs = [(root / f"{n}.mp4", root / f"{n}-out.mp4", 48.0) for n in (1, 2, 3, 4)]
 
             def engine(command, capture=False, cwd=None, on_line=None):
                 items = json.loads(Path(command[command.index("--batch-manifest") + 1]).read_text(encoding="utf-8"))
-                for number, item in enumerate(items, 1):
+                first = int(command[command.index("--batch-start") + 1])
+                for number, item in enumerate(items[first - 1:], first):
                     on_line(f"VFI_BATCH_ITEM {number} {len(items)}\n")
                     if number == 3:
                         raise subprocess.CalledProcessError(1, command)
@@ -178,12 +179,42 @@ class CoreTests(unittest.TestCase):
             with patch.object(MODULE, "probe_video", return_value=info), \
                  patch.object(MODULE, "validate_engine_command"), \
                  patch.object(MODULE, "run_command", engine), \
+                 patch.object(MODULE, "interpolate_gmfss", side_effect=MODULE.PipelineError("damaged")) as alone, \
                  patch.object(MODULE, "mux_final", lambda silent, source, output, *rest: output.write_text(silent.read_text())):
-                with self.assertRaises(subprocess.CalledProcessError):
+                with self.assertRaisesRegex(MODULE.PipelineError, "^3.mp4: damaged$"):
                     MODULE.interpolate_gmfss_batch(jobs, config, "gmfss", "anime", 1.0, None, None, root / "tmp",
                                                    False, 1, "auto", 0, "standard")
             self.assertEqual([output.read_text() if output.exists() else None for _, output, _ in jobs],
-                             ["clip 1", "clip 2", None])
+                             ["clip 1", "clip 2", None, "clip 4"])
+            self.assertEqual([call.args[0].name for call in alone.call_args_list], ["3.mp4"])
+
+    def test_the_video_is_found_and_measured_as_players_show_it(self):
+        cover = {"index": 0, "codec_type": "video", "codec_name": "mjpeg", "width": 300, "height": 300,
+                 "disposition": {"attached_pic": 1}}
+        phone = {"index": 1, "codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080,
+                 "avg_frame_rate": "30/1", "duration": "2", "start_time": "0.5", "sample_aspect_ratio": "4:3",
+                 "side_data_list": [{"rotation": -90}]}
+        found = json.dumps({"streams": [cover, phone], "format": {"start_time": "0.0"}})
+        with patch.object(MODULE, "require_tool", return_value="ffprobe"), \
+                patch.object(MODULE, "run_command", return_value=subprocess.CompletedProcess([], 0, stdout=found)):
+            info = MODULE.probe_video(Path("phone.mp4"))
+        self.assertEqual((info.stream_index, info.width, info.height, info.pixel_shape, info.start_offset),
+                         (1, 1080, 1920, "3:4", 0.5))
+
+    def test_mux_keeps_every_slow_motion_frame_and_the_sound_in_time(self):
+        source = MODULE.VideoInfo(720, 480, 24.0, 1.0, 24, "h264", "yuv420p", True, True,
+                                  pixel_shape="32:27", start_offset=0.5, subtitle_codecs=("ass", "mov_text"))
+        silent = MODULE.VideoInfo(720, 480, 96.0, 1.0, 96, "hevc", "yuv420p", False, False)
+        with patch.object(MODULE, "run_command") as run, patch.object(MODULE, "probe_video", return_value=silent), \
+                patch.object(MODULE, "require_tool", return_value="ffmpeg"):
+            config = {"encoder": {"codec": "av1_nvenc"}, "audio": {}}
+            MODULE.mux_final(Path("silent.mp4"), Path(__file__), Path("out.mkv"), config, 2, source)
+            MODULE.mux_final(Path("silent.mp4"), Path(__file__), Path("out.mkv"), config, 1, source)
+        slow, normal = (call.args[0] for call in run.call_args_list)
+        self.assertEqual(slow[slow.index("-r") + 1], "48/1")
+        self.assertEqual(slow[slow.index("-filter:v") + 1], "setsar=32/27,setpts=2*PTS")
+        self.assertEqual(normal[normal.index("-ss") + 1:normal.index("-ss") + 4], ["0.500000", "-i", __file__])
+        self.assertEqual(normal[normal.index("-c:s:1") + 1], "srt")
 
     def test_atempo_filter_supports_ten_times_slow_motion(self):
         self.assertEqual(MODULE.atempo_filter(0.1), "atempo=0.5,atempo=0.5,atempo=0.5,atempo=0.8")
