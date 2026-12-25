@@ -94,12 +94,12 @@ impl Curve {
         }
     }
 
-    /// The first clip frame of the cut, from the ends of the layer.
-    fn begin(&self) -> Result<i32, Error> {
+    /// Clip position in frames where the cut begins, from the ends of the layer.
+    fn begin(&self) -> Result<f64, Error> {
         let layers = aegp::suites::Layer::new()?;
         let start = seconds(layers.layer_in_point(&self.layer, TimeMode::LayerTime)?);
         let length = seconds(layers.layer_duration(&self.layer, TimeMode::LayerTime)?);
-        Ok(self.value(start)?.min(self.value(start + length)?).max(0.0).floor() as i32)
+        Ok(self.value(start)?.min(self.value(start + length)?).max(0.0))
     }
 
     /// The layer time near `now` at which the curve passes a clip frame, if it does.
@@ -187,7 +187,8 @@ struct Plan {
     at: f64,
     /// The clip frame that is shown when none is made.
     shown: i32,
-    begin: i32,
+    /// Where the cut begins in the clip.
+    begin: f64,
     /// The checkout id of a frame is its place here.
     frames: Vec<Option<i32>>,
     /// Clip frames that pass while the shutter is open.
@@ -240,7 +241,7 @@ fn plan(in_data: &InData, now: f64, tick: f64, wanted: Wanted) -> Result<(Vec<Op
     near.sort_unstable();
     let times = near.iter().map(|f| curve.time_of(*f, now, tick)).collect::<Result<Vec<_>, _>>()?;
     let frames = near.iter().zip(&times).map(|(f, t)| t.map(|_| *f)).collect();
-    let begin = if wanted.skip_repeats { curve.begin().unwrap_or(0) } else { 0 };
+    let begin = if wanted.skip_repeats { curve.begin().unwrap_or(0.0) } else { 0.0 };
     Ok((times, Plan { at, shown, begin, frames, shutter, passing }))
 }
 
@@ -274,7 +275,7 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
     let (mut start, mut end) = (frame, frame + 1);
     if skip_repeats {
         let mut known = HashMap::new();
-        (start, end) = repeats::drawing(frame, plan.begin, |k| {
+        (start, end) = repeats::drawing(frame, plan.begin.floor() as i32, |k| {
             for f in [k - 1, k] {
                 if !known.contains_key(&f) {
                     known.insert(f, pixels::small::<T>(&*layer(f).ok()??));
@@ -283,16 +284,18 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
             Some(repeats::is_repeat(&known[&(k - 1)], &known[&k]))
         });
     }
+    // A cut often begins inside a frame: its first drawing is shown whole and moves on from there.
+    let mut from = if skip_repeats { plan.begin.min(plan.at).max(start as f64) } else { start as f64 };
     let mut middle = None;
     if let Some((a, b)) = plan.passing.filter(|_| !skip_repeats || plan.shutter > (end - start) as f64) {
         let nearest = if skip_repeats && plan.at - start as f64 > end as f64 - plan.at { end } else if skip_repeats { start } else { frame };
         middle = layer(nearest)?.map(|l| (l, (nearest as f64 - plan.at) / (b - a) as f64));
         if middle.is_some() {
-            (start, end) = (a, b);
+            (start, end, from) = (a, b, a as f64);
         }
     }
-    let mut between = (plan.at - start as f64) / (end - start) as f64;
-    let shutter = plan.shutter / (end - start) as f64;
+    let mut between = (plan.at - from) / (end as f64 - from);
+    let shutter = plan.shutter / (end as f64 - from);
     let mut pair = if between > 0.0 || shutter > 0.0 { layer(start)?.zip(layer(end)?) } else { None };
     if pair.is_none() && between == 0.0 && shutter > 0.0 && frame > 0 {
         // The last clip frame moves on as it came.
@@ -372,7 +375,7 @@ impl AdobePluginGlobal for Plugin {
                     blur: params.checkout(Params::MotionBlur)?.as_float_slider()?.value(),
                 };
                 let (times, plan) = plan(&in_data, now, tick, wanted).unwrap_or_default();
-                extra.callbacks().guid_mix_in_ptr(&[plan.at, plan.shown as f64, plan.begin as f64, plan.shutter])?;
+                extra.callbacks().guid_mix_in_ptr(&[plan.at, plan.shown as f64, plan.begin, plan.shutter])?;
                 let mut request = extra.output_request();
                 let tick = (tick * SCALE as f64) as i32;
                 let checkout = |id: u32, at: f64, request: &_| extra.callbacks().checkout_layer(0, id as i32, request, time(at).value, tick, SCALE);
