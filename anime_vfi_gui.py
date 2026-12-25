@@ -1351,9 +1351,20 @@ def load_settings() -> dict[str, object]:
 
 def save_settings_file(settings: dict[str, object]) -> None:
     APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
-    temporary = SETTINGS_PATH.with_suffix(".tmp")
-    temporary.write_text(json.dumps(settings, indent=2), encoding="utf-8")
-    temporary.replace(SETTINGS_PATH)
+    # A name of its own: the window and the update check can save at the same moment.
+    temporary = SETTINGS_PATH.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        for attempt in range(10):
+            try:
+                temporary.replace(SETTINGS_PATH)
+                break
+            except PermissionError:  # another program, such as a virus scanner, has the file open
+                if attempt == 9:
+                    raise
+                time.sleep(0.05)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def engine_setting_arguments(settings: dict[str, object]) -> list[str]:
@@ -2617,6 +2628,7 @@ class AnimeVfiPro:
             "How output settings work",
             "Output Format selects the file container. Video Codec controls compatibility and compression. "
             "Encoding Quality controls output detail and file size. It does not change AI interpolation accuracy. "
+            "H.264 is always 8-bit. "
             "MOV exports ProRes 422 HQ for editing workflows.",
         )
         guide(

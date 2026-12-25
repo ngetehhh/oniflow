@@ -3,6 +3,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -183,6 +184,24 @@ class CoreTests(unittest.TestCase):
         pipeline = (ROOT / "anime_vfi.py").read_text(encoding="utf-8")
         self.assertNotIn('"-shortest"', pipeline)
         self.assertIn('"-t", f"{video_duration:.6f}"', pipeline)
+
+    def test_h264_is_8_bit_and_software_encoders_come_last(self):
+        info = MODULE.VideoInfo(1920, 1080, 480.0, 1.0, 480, "hevc", "yuv420p", False, False)
+        config = {"encoder": {"codec": "h264_nvenc", "pixel_format": "p010le", "cq": 14}, "audio": {}}
+        commands = []
+
+        def refuse(command, **_):
+            commands.append(command)
+            raise subprocess.CalledProcessError(1, command, output="Error while opening encoder")
+
+        with patch.object(MODULE, "run_command", refuse), patch.object(MODULE, "probe_video", return_value=info), \
+                patch.object(MODULE, "require_tool", return_value="ffmpeg"), \
+                patch.object(MODULE, "nvidia_driver_present", return_value=True):
+            with self.assertRaises((subprocess.CalledProcessError, MODULE.PipelineError)):
+                MODULE.mux_final(Path("silent.mp4"), Path("source.mov"), Path("out.mp4"), config)
+        used = [(c[c.index("-c:v") + 1], c[c.index("-pix_fmt") + 1]) for c in commands]
+        self.assertEqual(used, [("h264_nvenc", "yuv420p"), ("h264_amf", "yuv420p"), ("h264_mf", "nv12"),
+                                ("libopenh264", "yuv420p")])
 
     def test_ntsc_rates_are_written_as_exact_fractions(self):
         self.assertEqual(MODULE.exact_rate(24000 / 1001 * 8), "192000/1001")

@@ -112,6 +112,24 @@ class ProductTests(unittest.TestCase):
             with patch.object(anime_vfi_gui, "SETTINGS_PATH", saved):
                 self.assertEqual(anime_vfi_gui.load_settings()["default_output_format"], "MOV")
 
+    def test_settings_are_saved_while_another_program_has_the_file_open(self):
+        real = Path.replace
+        refusals = [PermissionError(13, "in use"), PermissionError(13, "in use")]
+
+        def busy_at_first(path, target):
+            if refusals:
+                raise refusals.pop()
+            return real(path, target)
+
+        with tempfile.TemporaryDirectory() as folder:
+            saved = Path(folder) / "user_settings.json"
+            with patch.object(anime_vfi_gui, "SETTINGS_PATH", saved), \
+                    patch.object(anime_vfi_gui, "APP_DATA_ROOT", Path(folder)), \
+                    patch.object(Path, "replace", busy_at_first):
+                anime_vfi_gui.save_settings_file({"video_codec": "HEVC"})
+            self.assertEqual(json.loads(saved.read_text(encoding="utf-8")), {"video_codec": "HEVC"})
+            self.assertEqual(os.listdir(folder), ["user_settings.json"])
+
     def test_update_manifest_helpers(self):
         self.assertTrue(anime_vfi_gui.update_is_newer("0.9.3-beta", "0.9.2-beta"))
         self.assertFalse(anime_vfi_gui.update_is_newer("0.9.2-beta", "0.9.2-beta"))

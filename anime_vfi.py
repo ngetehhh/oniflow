@@ -446,6 +446,10 @@ def mux_final(
     if codec == "h264_nvenc" and max(video_size(source_info)) > 4096:
         codec = "hevc_nvenc"  # NVENC H.264 stops at 4096 pixels a side
         print("VFI_NOTICE video is larger than 4096 pixels; encoding HEVC instead of H.264", flush=True)
+    pixel_format = encoder.get("pixel_format", "p010le")
+    if codec == "h264_nvenc" and pixel_format != "yuv420p":
+        pixel_format = "yuv420p"  # only RTX 50-series cards encode 10-bit H.264, and few players show it
+        print("VFI_NOTICE H.264 is always 8-bit; choose AV1 or HEVC for 10-bit", flush=True)
     command.extend(["-c:v", codec])
     if codec == "prores_ks":
         command.extend([
@@ -463,7 +467,7 @@ def mux_final(
             "-cq",
             str(encoder.get("cq", 10)),
             "-pix_fmt",
-            encoder.get("pixel_format", "p010le"),
+            pixel_format,
         ])
         if encoder.get("tune"):
             command.extend(["-tune", str(encoder["tune"])])
@@ -542,10 +546,7 @@ def mux_final(
 
     attempts = [("configured encoder", command)]
     if codec.endswith("_nvenc"):
-        amf_command = amf_variant(command, codec)
-        if codec == "h264_nvenc":
-            amf_command = replace_option(amf_command, "-pix_fmt", "yuv420p")  # AMF H.264 is 8-bit only
-        attempts.append(("AMD AMF encoder", amf_command))
+        attempts.append(("AMD AMF encoder", amf_variant(command, codec)))
         h264_command = replace_option(command, "-c:v", "h264_nvenc")
         h264_command = replace_option(h264_command, "-pix_fmt", "yuv420p")
         if codec == "av1_nvenc":
@@ -561,6 +562,13 @@ def mux_final(
         output_argument = software_command.pop()
         software_command.extend(["-rate_control", "quality", "-quality", "90", output_argument])
         attempts.append(("H.264 software fallback", software_command))
+        # Windows' encoder refuses high frame rates (1080p: from about 180 fps); OpenH264 takes them.
+        openh264_command = replace_option(h264_command, "-c:v", "libopenh264")
+        openh264_command = remove_command_options(
+            openh264_command, {"-preset", "-cq", "-multipass", "-tune", "-b:v", "-maxrate", "-bufsize"})
+        output_argument = openh264_command.pop()
+        openh264_command.extend(["-rc_mode", "quality", "-b:v", "200M", "-qmin", "10", "-qmax", "18", output_argument])
+        attempts.append(("OpenH264 software fallback", openh264_command))
         if not nvidia_driver_present():
             attempts = [(name, arguments) for name, arguments in attempts
                         if not arguments[arguments.index("-c:v") + 1].endswith("_nvenc")]
