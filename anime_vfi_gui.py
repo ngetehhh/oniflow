@@ -1751,6 +1751,36 @@ def ae_effect_script(links: list[Path], install: bool) -> str:
     return "\n".join(lines)
 
 
+class ShellExecuteInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND), ("lpVerb", wintypes.LPCWSTR),
+        ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR), ("lpDirectory", wintypes.LPCWSTR),
+        ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+        ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY), ("dwHotKey", wintypes.DWORD),
+        ("hIcon", wintypes.HANDLE), ("hProcess", wintypes.HANDLE),
+    ]
+
+
+def run_as_administrator(program: str, arguments: str) -> int | None:
+    """Run hidden and wait. Returns the exit code, or None when the permission was refused."""
+    # Asked from Oniflow's own window: from a background process Windows only blinks in the taskbar.
+    info = ShellExecuteInfo(
+        cbSize=ctypes.sizeof(ShellExecuteInfo), fMask=0x40, hwnd=ctypes.windll.user32.GetForegroundWindow(),
+        lpVerb="runas", lpFile=program, lpParameters=arguments, nShow=0,
+    )  # 0x40: keep hProcess, to wait for it
+    if not ctypes.WinDLL("shell32", use_last_error=True).ShellExecuteExW(ctypes.byref(info)):
+        error = ctypes.get_last_error()
+        if error == 1223:  # ERROR_CANCELLED
+            return None
+        raise ctypes.WinError(error)
+    kernel32 = ctypes.WinDLL("kernel32")
+    process, code = wintypes.HANDLE(info.hProcess), wintypes.DWORD()
+    kernel32.WaitForSingleObject(process, 0xFFFFFFFF)
+    kernel32.GetExitCodeProcess(process, ctypes.byref(code))
+    kernel32.CloseHandle(process)
+    return code.value
+
+
 def set_ae_effect(install: bool) -> None:
     """Link the effect into After Effects, or take the links away. Windows asks for permission once."""
     links = [link for link in ae_effect_links() if ae_effect_installed(link) != install]
@@ -1759,16 +1789,8 @@ def set_ae_effect(install: bool) -> None:
     script = APP_DATA_ROOT / "updates" / "ae-effect.ps1"
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(ae_effect_script(links, install), encoding="utf-8-sig")
-    # Exit code 5: permission refused.
-    path = str(script).replace("'", "''")
-    command = (
-        "try { $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "
-        f"'-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{path}\"' }} catch {{ exit 5 }}; exit $p.ExitCode"
-    )
-    code = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], creationflags=subprocess.CREATE_NO_WINDOW
-    ).returncode
-    if code == 5:
+    code = run_as_administrator("powershell.exe", f'-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{script}"')
+    if code is None:
         raise RuntimeError("Windows permission was not given.")
     if code == 3:
         raise RuntimeError(f"There is already another folder named Oniflow in {links[0].parent}.")
