@@ -108,10 +108,6 @@ impl Curve {
             return Ok(Some(target * self.step));
         }
         let here = self.value(now)?;
-        // At the very edge of a frame After Effects may still show the one next to it.
-        if self.inside == 0.5 && (here - target).abs() < 0.4 {
-            return Ok(Some(now));
-        }
         for direction in [1.0, -1.0] {
             let (mut a, mut at_a) = (now, here);
             for _ in 0..60 {
@@ -123,12 +119,17 @@ impl Curve {
                         let middle = (low + high) / 2.0;
                         if (self.value(middle)? < target) == (at_a < target) { low = middle } else { high = middle }
                     }
-                    return Ok(Some((low + high) / 2.0));
+                    // The same for every picture that needs this frame, so After Effects finds it in its cache.
+                    let at = ((low + high) / 2.0 * 4000.0).round() / 4000.0;
+                    let near = (self.value(at)? - target).abs();
+                    return Ok(Some(if self.inside == 0.5 && near < 0.4 { at } else { (low + high) / 2.0 }));
                 }
                 (a, at_a) = (b, at_b);
             }
         }
-        Ok(None)
+        // The curve turns or ends inside this frame. At its very edge After Effects may still
+        // show the one next to it.
+        Ok((self.inside == 0.5 && (here - target).abs() < 0.4).then_some(now))
     }
 }
 
