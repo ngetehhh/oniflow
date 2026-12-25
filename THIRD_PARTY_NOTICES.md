@@ -16,7 +16,8 @@ Oniflow uses third-party components. This document is not a final license audit.
 | OpenCV Python | Apache-2.0 |
 | after-effects, pipl (virtualritz, AdrianEddy), Rust bindings used by the Oniflow Ramp effect | MIT or Apache-2.0 |
 | ort (pykeio), rayon, half and other Rust crates in the Oniflow Ramp effect | MIT or Apache-2.0 |
-| ONNX Runtime 1.24 (onnxruntime.dll) | MIT; `ae-effect\licenses` |
+| ONNX Runtime 1.24 (onnxruntime.dll; only its manifest was changed, so it uses the C++ runtime next to it) | MIT; `ae-effect\licenses` |
+| Microsoft Visual C++ Runtime (msvcp140*.dll, vcruntime140*.dll in `ae-effect`) | Microsoft Visual Studio 2022 license terms, distributable code |
 | Microsoft DirectML (DirectML.dll) | Microsoft Software License Terms, redistribution inside applications allowed; `ae-effect\licenses` |
 | CustomTkinter | CC0-1.0 according to package metadata |
 | tkinterdnd2 | MIT according to package metadata |

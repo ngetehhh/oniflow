@@ -236,12 +236,13 @@ $ReleaseExtension = Join-Path $ReleaseRoot "ae-extension"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ReleaseExtension
 Copy-Item -Recurse -Force (Join-Path $Root "ae-extension") $ReleaseExtension
 # The Oniflow Ramp effect for After Effects, built from ae-plugin (cargo build --release, then copied
-# to its plugin folder). Settings > Application links After Effects to it.
+# to its plugin folder; ae-plugin\tools\own_runtime.py puts onnxruntime.dll and its C++ runtime there). Settings > Application links After Effects to it.
 $EffectBuild = Join-Path (Split-Path -Parent $Root) "oniflow-ramp-target\plugin"
 $ReleaseEffect = Join-Path $ReleaseRoot "ae-effect"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ReleaseEffect
 New-Item -ItemType Directory -Force $ReleaseEffect | Out-Null
-foreach ($Name in "OniflowRamp.aex", "onnxruntime.dll", "DirectML.dll", "rife425.onnx", "rife425-blur.onnx") {
+foreach ($Name in "OniflowRamp.aex", "onnxruntime.dll", "DirectML.dll", "rife425.onnx", "rife425-blur.onnx",
+    "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
     Copy-Item -Force (Join-Path $EffectBuild $Name) $ReleaseEffect
 }
 Copy-Item -Recurse -Force (Join-Path $Root "ae-plugin\licenses") $ReleaseEffect
