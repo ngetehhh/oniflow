@@ -285,7 +285,7 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
             Some(repeats::change(&known[&(k - 1)], &known[&k]))
         };
         (start, end) = repeats::drawing(frame, plan.begin.floor() as i32, |k| repeats::repeats(k, &mut change));
-        moves = end - start > 1 && plan.at > frame as f64 && change(frame + 1) != Some(repeats::Change::None);
+        moves = end - start > 1 && plan.at > frame as f64 && change(frame + 1).is_some_and(|c| c.kind != repeats::Kind::None);
     }
     // A cut often begins inside a frame: its first drawing is shown whole and moves on from there.
     let mut from = if skip_repeats { plan.begin.min(plan.at).max(start as f64) } else { start as f64 };

@@ -249,9 +249,48 @@ fn changed_behind_camera(a: &Small, b: &Small) -> Option<f32> {
     changed_lines(&line, &rest, b)
 }
 
+/// The drawn parts of the picture that stand still from one frame to the next, a bit per tile.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Still {
+    tiles: [u64; 32],
+    /// How many tiles have drawn lines, still or not.
+    lined: u32,
+}
+
+impl Still {
+    fn between(a: &Small, b: &Small) -> Self {
+        let mean = |of: Vec<f32>| tiles(&of, a.width, a.height);
+        let drawn = |s: &Small| mean(s.lines.iter().map(|v| v.abs()).collect());
+        let (from, to, apart) = (drawn(a), drawn(b), mean(difference(&a.lines, &b.lines)));
+        let mut still = Self::default();
+        for (i, apart) in apart.iter().enumerate().take(64 * still.tiles.len()) {
+            let contrast = from[i].min(to[i]);
+            if contrast > 0.01 {
+                still.lined += 1;
+                still.tiles[i / 64] |= ((*apart < 0.1 * contrast + 0.0005) as u64) << (i % 64);
+            }
+        }
+        still
+    }
+
+    fn with(&self, other: &Self, join: impl Fn(u64, u64) -> u64) -> Self {
+        Self { tiles: std::array::from_fn(|i| join(self.tiles[i], other.tiles[i])), lined: self.lined }
+    }
+
+    fn count(&self) -> u32 {
+        self.tiles.iter().map(|t| t.count_ones()).sum()
+    }
+}
+
 /// How a frame compares to the one before it.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Change {
+pub struct Change {
+    pub kind: Kind,
+    still: Still,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
     /// The same picture.
     None,
     /// The same drawings, with something soft over them.
@@ -266,26 +305,24 @@ static KNOWN: Mutex<Option<HashMap<(u64, u64), Change>>> = Mutex::new(None);
 /// What changed in `b`, the frame after `a`.
 pub fn change(a: &Small, b: &Small) -> Change {
     if (a.width, a.height) != (b.width, b.height) || a.width < 128 || a.height < 128 {
-        return Change::Drawing;
-    }
-    if a.hash == b.hash {
-        return Change::None;
+        return Change { kind: Kind::Drawing, still: Still::default() };
     }
     let key = (a.hash, b.hash);
     if let Some(known) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(&key) {
         return *known;
     }
     let plain: Vec<f32> = a.colors.iter().zip(&b.colors).map(|(a, b)| apart(*a, *b)).collect();
-    let change = if tiles(&plain, a.width, a.height).iter().all(|t| *t <= SAME) {
-        Change::None
+    let kind = if a.hash == b.hash || tiles(&plain, a.width, a.height).iter().all(|t| *t <= SAME) {
+        Kind::None
     } else if changed_lines(&difference(&a.lines, &b.lines), &difference(&a.gray, &b.gray), b) == Some(0.0) {
-        Change::Soft
+        Kind::Soft
     } else {
         match changed_behind_camera(a, b) {
-            Some(lines) if lines < 20.0 => Change::Camera(lines),
-            _ => Change::Drawing,
+            Some(lines) if lines < 20.0 => Kind::Camera(lines),
+            _ => Kind::Drawing,
         }
     };
+    let change = Change { kind, still: Still::between(a, b) };
     let mut guard = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = guard.get_or_insert_default();
     if known.len() > 20_000 {
@@ -295,23 +332,54 @@ pub fn change(a: &Small, b: &Small) -> Change {
     change
 }
 
+/// Fewer still tiles than this say nothing.
+const FEW: u32 = 10;
+
+/// Whether a new drawing takes the place of a held one in frame k, while the rest of the picture
+/// moves on: right before and right after k much more stands still than in k.
+fn replaced(k: i32, change: &mut impl FnMut(i32) -> Option<Change>) -> bool {
+    let (Some(before), Some(now), Some(after)) = (change(k - 1), change(k), change(k + 1)) else { return false };
+    // A very slow camera moves by whole pixels now and then. That explains everything.
+    let camera = matches!(now.kind, Kind::Camera(lines) if lines <= 2.5);
+    let (before, now, after) = (before.still, now.still, after.still);
+    let held = before.with(&after, |a, b| a & b);
+    let changed = !camera && held.count() >= FEW && 2 * held.with(&now, |held, now| held & !now).count() >= held.count();
+    let all_moved = 5 * now.count() <= before.count().min(after.count());
+    before.count().min(after.count()) >= FEW && (changed || all_moved)
+        && [before, after].iter().all(|s| 10 * s.count() < 6 * s.lined)
+}
+
+/// Whether the character in front is held in frame k, while everything behind it moves, also at
+/// several speeds: it stands still as in the frames beside, and is replaced again and again. Once
+/// is not enough, that could be a cut.
+fn held_in_front(k: i32, change: &mut impl FnMut(i32) -> Option<Change>) -> bool {
+    let mut still = |k| change(k).map(|c| c.still).unwrap_or_default();
+    let (before, now, after) = (still(k - 1), still(k), still(k + 1));
+    let beside = before.with(&after, |a, b| a | b);
+    now.count() >= FEW && 10 * beside.with(&now, |beside, now| beside & !now).count() <= beside.count() + 20
+        && (k - 6..=k + 6).filter(|j| *j != k && replaced(*j, change)).take(2).count() == 2
+}
+
 /// Whether frame k still shows the drawings of frame k - 1. `change(k)` compares the two; None:
 /// there is no such frame.
 pub fn repeats(k: i32, mut change: impl FnMut(i32) -> Option<Change>) -> Option<bool> {
-    let lines = match change(k)? {
-        Change::None | Change::Soft => return Some(true),
-        Change::Drawing => return Some(false),
-        Change::Camera(lines) => lines,
+    let lines = match change(k)?.kind {
+        Kind::None | Kind::Soft => return Some(true),
+        Kind::Drawing => return Some(held_in_front(k, &mut change)),
+        Kind::Camera(lines) => lines,
     };
-    let beside = [change(k - 1), change(k + 1)];
+    if replaced(k, &mut change) {
+        return Some(false);
+    }
+    let beside = [change(k - 1), change(k + 1)].map(|c| c.map(|c| c.kind));
     // A camera moves in every frame. What moves in one and stands still in the next is a drawing
     // that was pushed along, on twos or threes like any other.
-    if beside.contains(&Some(Change::None)) {
+    if beside.contains(&Some(Kind::None)) {
         return Some(false);
     }
     // Edges between near and far always leave something. A small drawing that changes in front of
     // them stands out from the frames beside it.
-    let beside: Vec<f32> = beside.iter().flatten().map(|c| match c { Change::Camera(lines) => *lines, Change::Drawing => 20.0, _ => 0.0 }).collect();
+    let beside: Vec<f32> = beside.iter().flatten().map(|c| match c { Kind::Camera(lines) => *lines, Kind::Drawing => 20.0, _ => 0.0 }).collect();
     let usual = beside.iter().sum::<f32>() / beside.len().max(1) as f32;
     Some(lines <= 1.6 * usual + 2.0)
 }
@@ -376,14 +444,30 @@ mod tests {
     #[test]
     fn repeats_are_found_behind_a_camera_move() {
         let frames = [scene(0.0, 700), scene(5.25, 700), scene(10.5, 730), scene(10.5, 730)];
-        assert_eq!([0, 1, 2].map(|i| change(&frames[i], &frames[i + 1])), [Change::Camera(0.0), Change::Drawing, Change::None]);
+        assert_eq!([0, 1, 2].map(|i| change(&frames[i], &frames[i + 1]).kind), [Kind::Camera(0.0), Kind::Drawing, Kind::None]);
     }
 
     #[test]
     fn a_drawing_pushed_along_is_no_camera() {
-        let kinds = [Change::Camera(0.0), Change::None, Change::Camera(0.0), Change::None, Change::Drawing, Change::Camera(3.0), Change::Camera(9.0), Change::Camera(2.0)];
-        let new: Vec<_> = (0..8).map(|k| repeats(k, |k| kinds.get(k as usize).copied()).unwrap()).collect();
+        let kinds = [Kind::Camera(0.0), Kind::None, Kind::Camera(0.0), Kind::None, Kind::Drawing, Kind::Camera(3.0), Kind::Camera(9.0), Kind::Camera(2.0)];
+        let new: Vec<_> = (0..8).map(|k| repeats(k, |k| kinds.get(k as usize).map(|kind| Change { kind: *kind, still: Still::default() })).unwrap()).collect();
         assert_eq!(new, [false, true, false, true, false, true, false, true]);
+    }
+
+    #[test]
+    fn a_held_character_is_seen_in_front_of_a_background_in_layers() {
+        // The three strips behind it pass at speeds of their own.
+        let frame = |i: usize| Small::new(1280, 720, |y, line| {
+            let speed = [4.0, 13.0, 29.0][y / 240];
+            for (x, p) in line.iter_mut().enumerate() {
+                let (u, v) = if (400..800).contains(&x) { (x as f32 + 90.0 * (i / 3) as f32, 1.0) } else { (x as f32 - speed * i as f32, 0.0) };
+                *p = [0.5 + 0.4 * (u / 5.0).sin() * (y as f32 / 7.0 + v).cos(); 3];
+            }
+        });
+        let frames: Vec<_> = (0..13).map(frame).collect();
+        let changes: Vec<_> = frames.windows(2).map(|p| change(&p[0], &p[1])).collect();
+        let new: Vec<_> = (1..12).filter(|k| repeats(*k, |k| changes.get((k - 1) as usize).copied()) == Some(false)).collect();
+        assert_eq!(new, [3, 6, 9]);
     }
 
     /// Set ONIFLOW_REPEATS to a folder with clip.rgb (1920x1080 rgb24) and answers.txt (r or n per frame).
@@ -410,10 +494,13 @@ mod tests {
         for (k, answer) in answers.trim().chars().enumerate().skip(1) {
             let found = repeats(k as i32, |k| kinds.get((k - 1) as usize).copied()).unwrap();
             match (found, answer) {
-                (false, 'r') => missed.push((k, kinds[k - 1])),
-                (true, 'n') => wrong.push((k, kinds[k - 1])),
+                (false, 'r') => missed.push((k, kinds[k - 1].kind)),
+                (true, 'n') => wrong.push((k, kinds[k - 1].kind)),
                 _ => right += 1,
             }
+        }
+        if std::env::var("ONIFLOW_KINDS").is_ok() {
+            println!("{:?}", kinds.iter().map(|c| c.kind).collect::<Vec<_>>());
         }
         println!("right {right}, missed repeats {} {missed:?}, new drawings called repeats {} {wrong:?}, {:?}", missed.len(), wrong.len(), start.elapsed());
     }
