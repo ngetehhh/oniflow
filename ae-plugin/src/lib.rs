@@ -8,7 +8,7 @@ use after_effects as ae;
 use ae::{AsPtr, aegp::{self, LayerFlags, LayerStream, TimeMode}, sys};
 use engine::Engine;
 use pixels::Channel;
-use std::sync::OnceLock;
+use std::{cell::Cell, sync::OnceLock};
 
 #[derive(Eq, PartialEq, Hash, Clone, Copy, Debug)]
 enum Params {
@@ -305,18 +305,30 @@ fn plan(in_data: &InData, now: f64, tick: f64, wanted: Wanted) -> Result<(Vec<Op
 fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbacks: &SmartRenderCallbacks) -> Result<Result<(), String>, Error> {
     let frame = plan.shown;
     let mut direct = Direct { in_data, render: aegp::suites::Render::new()?, receipts: Vec::new() };
+    // After Effects stops a picture that is no longer needed, for example when the user goes to
+    // another time. It must not be asked for anything after that: it would show an error.
+    let stopped = Cell::new(None::<Error>);
     // After Effects hands out each frame once.
     let mut layers = HashMap::<i32, Option<Rc<Layer>>>::new();
     let mut layer = |frame: i32| -> Result<Option<Rc<Layer>>, Error> {
         if let Some(layer) = layers.get(&frame) {
             return Ok(layer.clone());
         }
+        if let Some(e) = stopped.get() {
+            return Err(e);
+        }
         let layer = match plan.id(frame) {
-            Some(id) => callbacks.checkout_layer_pixels(id)?.map(Rc::new),
+            Some(id) => callbacks.checkout_layer_pixels(id).inspect_err(|e| stopped.set(Some(*e)))?.map(Rc::new),
             // It has no effects on it; a layer that Motion Tile made larger does not match it.
-            None => direct.frame::<T>(frame).ok().map(Rc::new).filter(|l| {
-                layers.get(&plan.shown).and_then(Option::as_ref).is_none_or(|s| (s.width(), s.height()) == (l.width(), l.height()))
-            }),
+            None => match direct.frame::<T>(frame) {
+                Err(Error::InterruptCancel) => {
+                    stopped.set(Some(Error::InterruptCancel));
+                    return Err(Error::InterruptCancel);
+                }
+                got => got.ok().map(Rc::new).filter(|l| {
+                    layers.get(&plan.shown).and_then(Option::as_ref).is_none_or(|s| (s.width(), s.height()) == (l.width(), l.height()))
+                }),
+            },
         };
         layers.insert(frame, layer.clone());
         Ok(layer)
@@ -345,6 +357,9 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
         };
         (start, end) = repeats::drawing(frame, plan.begin.floor() as i32, |k| repeats::repeats(k, &mut change));
         moves = end - start > 1 && plan.at > frame as f64 && change(frame + 1).is_some_and(|c| c.kind != repeats::Kind::None);
+        if let Some(e) = stopped.get() {
+            return Err(e);
+        }
     }
     // A cut often begins inside a frame: its first drawing is shown whole and moves on from there.
     let mut from = if skip_repeats { plan.begin.min(plan.at).max(start as f64) } else { start as f64 };
