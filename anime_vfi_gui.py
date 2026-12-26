@@ -89,7 +89,7 @@ DEFAULT_SETTINGS = {
     "auto_check_updates": True,
     "update_check_interval_hours": 24,
     "last_update_check": "",
-    "discord_activity": False,
+    "discord_activity": True,
     "gpu_usage_limit": "100%",
     "default_backend": "GMFSS",
     "default_multiplier": "2x",

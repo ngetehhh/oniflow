@@ -1215,17 +1215,17 @@ class DiscordActivityTests(unittest.TestCase):
         with self.assertRaises(OSError):
             discord._read()
 
-    def test_nothing_is_shown_until_it_is_turned_on(self):
+    def test_shown_from_the_start_until_it_is_turned_off(self):
         app = SimpleNamespace(
             settings=dict(anime_vfi_gui.DEFAULT_SETTINGS), discord=SimpleNamespace(wanted=None), paused=False,
             activity_job="", activity_since=5, progress=MagicMock(),
         )
         with patch.object(anime_vfi_gui, "DISCORD_APP_ID", "1"):
             anime_vfi_gui.AnimeVfiPro._update_discord(app)
-            self.assertIsNone(app.discord.wanted)
-            app.settings["discord_activity"] = True
-            anime_vfi_gui.AnimeVfiPro._update_discord(app)
             self.assertEqual(app.discord.wanted["timestamps"], {"start": 5})
+            app.settings["discord_activity"] = False
+            anime_vfi_gui.AnimeVfiPro._update_discord(app)
+            self.assertIsNone(app.discord.wanted)
 
 
 def frame(kind, message):
