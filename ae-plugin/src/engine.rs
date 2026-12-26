@@ -60,6 +60,10 @@ fn folder() -> PathBuf {
     path
 }
 
+/// Pixels of all kept sessions together, enough for two in Full HD: about 1.3 GB of graphics memory
+/// for a million.
+const KEPT: usize = 4_200_000;
+
 type Failure = Box<dyn std::error::Error>;
 
 impl Engine {
@@ -87,7 +91,7 @@ impl Engine {
                 loaded.sessions.push(session);
             }
             None => {
-                if loaded.sessions.len() == 3 {
+                while loaded.sessions.len() == 3 || !loaded.sessions.is_empty() && loaded.sessions.iter().map(|s| s.0.0 * s.0.1).sum::<usize>() + w * h > KEPT {
                     loaded.sessions.remove(0);
                 }
                 let session = Session::builder(&loaded.environment)?

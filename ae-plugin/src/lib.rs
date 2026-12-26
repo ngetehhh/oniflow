@@ -44,6 +44,9 @@ const NEAR: i32 = 4;
 /// Checkout ids next to the clip frames: the layer as it is now, and only its size.
 const NOW: u32 = 100;
 const SIZE: u32 = 101;
+/// What is made around the part that is asked for, in pixels at full resolution: movement and motion
+/// blur (at most 160) reach in from outside.
+const AROUND: f64 = 160.0;
 
 /// AEGP Stream Suite 5. The bindings ask for version 6, which After Effects 2021 does not have.
 struct Streams {
@@ -214,6 +217,18 @@ impl Drop for Direct<'_> {
     }
 }
 
+/// The part from `from` to `to` that is worked on, of a side with `whole`: what is asked for and
+/// `around` it. Its length goes in large steps, because the graphics card prepares every new size, and
+/// so does its place: while a layer moves, After Effects can use the clip frames again.
+fn part(from: i32, to: i32, whole: (i32, i32), around: i32) -> (i32, i32) {
+    let length = ((to - from + 2 * around + 128) as u32).next_multiple_of(256) as i32;
+    if length >= whole.1 - whole.0 {
+        return whole;
+    }
+    let start = ((from - around).div_euclid(128) * 128).clamp(whole.0, whole.1 - length);
+    (start, start + length)
+}
+
 /// What the user set in the effect.
 #[derive(Clone, Copy, Default)]
 struct Wanted {
@@ -298,7 +313,10 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
         }
         let layer = match plan.id(frame) {
             Some(id) => callbacks.checkout_layer_pixels(id)?.map(Rc::new),
-            None => direct.frame::<T>(frame).ok().map(Rc::new),
+            // It has no effects on it; a layer that Motion Tile made larger does not match it.
+            None => direct.frame::<T>(frame).ok().map(Rc::new).filter(|l| {
+                layers.get(&plan.shown).and_then(Option::as_ref).is_none_or(|s| (s.width(), s.height()) == (l.width(), l.height()))
+            }),
         };
         layers.insert(frame, layer.clone());
         Ok(layer)
@@ -430,10 +448,30 @@ impl AdobePluginGlobal for Plugin {
                 let mut request = extra.output_request();
                 let tick = (tick * SCALE as f64) as i32;
                 let checkout = |id: u32, at: f64, request: &_| extra.callbacks().checkout_layer(0, id as i32, request, time(at).value, tick, SCALE);
-                // The network needs the whole picture, also when only a part is asked for.
+                // The network sees more in the whole picture than in the part that is asked for.
                 let shown = plan.id(plan.shown).and_then(|id| times[id as usize]);
                 let whole = checkout(SIZE, shown.unwrap_or(now), &request)?.max_result_rect;
-                request.rect = whole;
+                // But Motion Tile makes a layer many times the size of the comp, too much for the
+                // memory of the graphics card. Frames read from the source itself are always whole,
+                // so where they can be needed the area is only cut when they do not fit anyway.
+                let mut area = whole;
+                let (x, y) = (in_data.downsample_x(), in_data.downsample_y());
+                let larger = |side: i32, source: i32, num: i32, den: u32| side as f64 > source as f64 * num as f64 / den.max(1) as f64 + 1.0;
+                if times.iter().all(Option::is_some)
+                    || larger(whole.right - whole.left, in_data.width(), x.num, x.den)
+                    || larger(whole.bottom - whole.top, in_data.height(), y.num, y.den)
+                {
+                    let asked = request.rect;
+                    let around = |num: i32, den: u32| (AROUND * num as f64 / den.max(1) as f64).ceil() as i32;
+                    let (left, right) = part(asked.left, asked.right, (whole.left, whole.right), around(x.num, x.den));
+                    let (top, bottom) = part(asked.top, asked.bottom, (whole.top, whole.bottom), around(y.num, y.den));
+                    let size = |r: &sys::PF_LRect| (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+                    let some = sys::PF_LRect { left, top, right, bottom };
+                    if asked.right > asked.left && asked.bottom > asked.top && size(&some) * 2 < size(&whole) {
+                        area = some;
+                    }
+                }
+                request.rect = area;
                 if shown.is_none() {
                     checkout(NOW, now, &request)?;
                 }
@@ -442,7 +480,7 @@ impl AdobePluginGlobal for Plugin {
                         checkout(id as u32, *at, &request)?;
                     }
                 }
-                extra.set_result_rect(whole.into());
+                extra.set_result_rect(area.into());
                 extra.set_max_result_rect(whole.into());
                 extra.set_returns_extra_pixels(true);
                 extra.set_pre_render_data((plan, wanted.skip_repeats));
@@ -489,5 +527,23 @@ pub unsafe extern "C" fn PluginDataEntryFunction(
             number(env!("PIPL_AE_SPEC_VER_MINOR")),
             8, // AE_Reserved_Info
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::part;
+
+    #[test]
+    fn only_the_part_around_what_is_asked_for() {
+        assert_eq!(part(0, 1080, (0, 1920), 160), (0, 1536)); // stays inside the layer
+        assert_eq!(part(500, 1580, (-1920, 3840), 160), (256, 1792));
+        assert_eq!(part(540, 1620, (-1920, 3840), 160), (256, 1792)); // the same while it moves
+        assert_eq!(part(0, 1080, (0, 1200), 160), (0, 1200));
+        assert_eq!(part(3000, 3840, (-1920, 3840), 160), (2304, 3840));
+        for from in -1500..2500 {
+            let (start, end) = part(from, from + 1080, (-1920, 3840), 160);
+            assert!(start <= from - 160 && end >= (from + 1240).min(3840));
+        }
     }
 }
