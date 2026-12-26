@@ -881,7 +881,12 @@ class ProductTests(unittest.TestCase):
 
     def test_after_effects_panel_setting_and_job_entry_point(self):
         source = inspect.getsource(anime_vfi_gui)
-        self.assertIn("ae_extension_enabled", anime_vfi_gui.DEFAULT_SETTINGS)
+        # An installed panel follows the app's version; a missing one is never put back.
+        for installed, renewed in (("0.0.1", 1), (anime_vfi_gui.APP_VERSION, 0), ("", 0)):
+            with patch.object(anime_vfi_gui, "ae_extension_installed_version", return_value=installed), \
+                    patch.object(anime_vfi_gui, "install_ae_extension") as install:
+                anime_vfi_gui.AnimeVfiPro._refresh_ae_extension(MagicMock(settings={}))
+            self.assertEqual(install.call_count, renewed, installed)
         self.assertIn("AFTER EFFECTS PANEL", source)
         self.assertIn("Enable Oniflow panel in After Effects", source)
         self.assertIn('"--ae-job"', inspect.getsource(anime_vfi_gui.main))

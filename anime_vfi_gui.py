@@ -96,7 +96,6 @@ DEFAULT_SETTINGS = {
     "default_slow_motion": "Off",
     "default_duplicate_frames": "Off",
     "default_upscale": "Off",
-    "ae_extension_enabled": False,
     "theme_color": "#080c17",
     "bg_mode": "color",  # color | image | video
     "bg_texture": "none",  # none | grunge | contour | crystal (with a colour)
@@ -1643,8 +1642,9 @@ def installed_after_effects() -> list[str]:
                     break
                 index += 1
                 major = name.split(".", 1)[0]
-                if major.isdigit() and int(major) >= 22:
-                    found.add(f"After Effects {2000 + int(major)}")
+                # 2021 is version 18; from 22 on the version is the year.
+                if major == "18" or (major.isdigit() and int(major) >= 22):
+                    found.add(f"After Effects {2021 if major == '18' else 2000 + int(major)}")
     except OSError:
         pass
     return sorted(found)
@@ -4315,8 +4315,6 @@ class AnimeVfiPro:
                 remove_ae_extension()
                 change_effect(False)
                 self._log("After Effects panel removed.")
-            self.settings["ae_extension_enabled"] = enabled.get()
-            self._save_settings_file(self.settings)
             refresh()
 
         switch.configure(command=toggle)
@@ -4324,7 +4322,7 @@ class AnimeVfiPro:
 
     def _refresh_ae_extension(self) -> None:
         """Keep an installed panel in step with this Oniflow version after an update."""
-        if not self.settings.get("ae_extension_enabled") or ae_extension_installed_version() == APP_VERSION:
+        if ae_extension_installed_version() in ("", APP_VERSION):
             return
         try:
             install_ae_extension()
