@@ -423,7 +423,7 @@ impl AdobePluginGlobal for Plugin {
             p.set_valid_min(0.0);
             p.set_valid_max(4.0);
             p.set_slider_min(0.0);
-            p.set_slider_max(2.0);
+            p.set_slider_max(4.0);
             p.set_default(0.0);
             p.set_precision(2);
         }))
