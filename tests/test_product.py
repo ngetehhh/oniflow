@@ -1,6 +1,7 @@
 import sys
 import ctypes
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -1175,6 +1176,61 @@ class TensorrtTests(unittest.TestCase):
             with patch.object(anime_vfi_gui, "load_settings", return_value={**settings, "tensorrt": on}), \
                     patch.object(anime_vfi_gui, "tensorrt_ready", return_value=ready):
                 self.assertEqual("ONIFLOW_TENSORRT" in anime_vfi_gui.engine_environment(), on and ready)
+
+
+class DiscordActivityTests(unittest.TestCase):
+    class Pipe:
+        """Discord's end: answers what was written, after `before` has been read."""
+        def __init__(self, *before):
+            self.sent, self.answers = [], b"".join(before)
+
+        def write(self, data):
+            kind, length = struct.unpack("<II", data[:8])
+            self.sent.append((kind, json.loads(data[8:])))
+            assert length == len(data) - 8
+            if kind == 1:
+                self.answers += frame(1, {"nonce": self.sent[-1][1]["nonce"]})
+
+        def read(self, length):
+            part, self.answers = self.answers[:min(length, 5)], self.answers[min(length, 5):]
+            return part
+
+        def close(self):
+            self.closed = True
+
+    def test_activity_is_sent_and_a_ping_answered(self):
+        discord = anime_vfi_gui.DiscordActivity()
+        discord.pipe = self.Pipe(frame(3, {"ping": 1}), frame(1, {"nonce": "other"}))
+        activity = anime_vfi_gui.discord_activity("GMFSS 4x", 0.456, False, 1000)
+        discord._send(activity)
+        self.assertEqual([kind for kind, _ in discord.pipe.sent], [1, 4])
+        self.assertEqual(discord.pipe.sent[0][1]["args"]["activity"], activity)
+        self.assertEqual(activity["state"], "GMFSS 4x | 46%")
+
+    def test_refused_or_closed_connection_is_an_error_the_thread_expects(self):
+        discord = anime_vfi_gui.DiscordActivity()
+        discord.pipe = self.Pipe(frame(2, {"code": 4000, "message": "Invalid Client ID"}))
+        with self.assertRaises(ValueError):
+            discord._read()
+        with self.assertRaises(OSError):
+            discord._read()
+
+    def test_nothing_is_shown_until_it_is_turned_on(self):
+        app = SimpleNamespace(
+            settings=dict(anime_vfi_gui.DEFAULT_SETTINGS), discord=SimpleNamespace(wanted=None), paused=False,
+            activity_job="", activity_since=5, progress=MagicMock(),
+        )
+        with patch.object(anime_vfi_gui, "DISCORD_APP_ID", "1"):
+            anime_vfi_gui.AnimeVfiPro._update_discord(app)
+            self.assertIsNone(app.discord.wanted)
+            app.settings["discord_activity"] = True
+            anime_vfi_gui.AnimeVfiPro._update_discord(app)
+            self.assertEqual(app.discord.wanted["timestamps"], {"start": 5})
+
+
+def frame(kind, message):
+    data = json.dumps(message).encode()
+    return struct.pack("<II", kind, len(data)) + data
 
 
 if __name__ == "__main__":

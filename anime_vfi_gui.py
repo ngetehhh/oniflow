@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import shutil
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -88,6 +89,7 @@ DEFAULT_SETTINGS = {
     "auto_check_updates": True,
     "update_check_interval_hours": 24,
     "last_update_check": "",
+    "discord_activity": False,
     "gpu_usage_limit": "100%",
     "default_backend": "GMFSS",
     "default_multiplier": "2x",
@@ -110,6 +112,9 @@ UPDATE_REQUEST_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "User-Agent": f"Oniflow/{APP_VERSION}",
 }
+# Public number of the application "Oniflow" on discord.com/developers. Its name is what Discord shows.
+DISCORD_APP_ID = ""
+DISCORD_LOGO = "https://raw.githubusercontent.com/ngetehhh/oniflow/main/assets/oniflow-logo.png"
 ACCESS_FEATURE_ENABLED = False
 OFFLINE_LICENSE_REQUIRED = True
 FREE_DAILY_CLIP_LIMIT = 15
@@ -1920,6 +1925,101 @@ class CTkDnD(ctk.CTk, TkinterDnD.DnDWrapper):
         self.TkdndVersion = TkinterDnD._require(self)
 
 
+class DiscordActivity:
+    """Shows what Oniflow does on the user's Discord profile, through the Discord app on this PC.
+
+    A thread of its own does the talking: Discord may be closed, start later or answer slowly.
+    """
+
+    INTERVAL = 15  # Discord takes about one change in this many seconds
+    REPEAT = 60  # says the same again after this many, for a Discord that was restarted
+
+    def __init__(self) -> None:
+        self.wanted: dict[str, object] | None = None  # the activity to show; None shows nothing
+        self.pipe = None
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        shown, sent = None, 0.0
+        while True:
+            wanted = self.wanted
+            if wanted != shown or wanted and time.monotonic() - sent > self.REPEAT:
+                try:
+                    if self.pipe is None:
+                        self._connect()
+                    self._send(wanted)
+                    shown, sent = wanted, time.monotonic()
+                    if wanted is None:
+                        self._disconnect()
+                except (OSError, ValueError, struct.error):  # Discord is closed, was closed or refused
+                    self._disconnect()
+                    shown = None
+                time.sleep(self.INTERVAL)
+            time.sleep(1)
+
+    def _connect(self) -> None:
+        for number in range(10):
+            try:
+                self.pipe = open(rf"\\.\pipe\discord-ipc-{number}", "r+b", buffering=0)
+                break
+            except OSError:
+                if number == 9:
+                    raise
+        self._write(0, {"v": 1, "client_id": DISCORD_APP_ID})
+        self._read()
+
+    def _disconnect(self) -> None:
+        if self.pipe:
+            try:
+                self.pipe.close()
+            except OSError:
+                pass
+        self.pipe = None
+
+    def _send(self, activity: dict[str, object] | None) -> None:
+        nonce = uuid.uuid4().hex
+        self._write(1, {"cmd": "SET_ACTIVITY", "args": {"pid": os.getpid(), "activity": activity}, "nonce": nonce})
+        while self._read().get("nonce") != nonce:
+            pass
+
+    def _write(self, kind: int, message: dict[str, object]) -> None:
+        data = json.dumps(message).encode("utf-8")
+        self.pipe.write(struct.pack("<II", kind, len(data)) + data)
+
+    def _read(self) -> dict[str, object]:
+        kind, length = struct.unpack("<II", self._exactly(8))
+        message = json.loads(self._exactly(length))
+        if kind == 2:  # Discord closes the connection, for example for an unknown application
+            raise ValueError(message.get("message", "closed"))
+        if kind == 3:  # it asks whether Oniflow is still there
+            self._write(4, message)
+        return message
+
+    def _exactly(self, length: int) -> bytes:
+        data = b""
+        while len(data) < length:
+            part = self.pipe.read(length - len(data))
+            if not part:
+                raise OSError("Discord was closed")
+            data += part
+        return data
+
+
+def discord_activity(job: str, share: float, paused: bool, since: int) -> dict[str, object]:
+    """The activity for a running job, or for an open Oniflow without one. Never names the videos."""
+    if job:
+        text = {"details": "Paused" if paused else "Interpolating", "state": f"{job} | {share * 100:.0f}%"}
+    else:
+        text = {"details": "Getting ready to interpolate"}
+    return {
+        **text,
+        "timestamps": {"start": since},
+        "assets": {"large_image": DISCORD_LOGO, "large_text": f"Oniflow {APP_VERSION}"},
+    }
+
+
 class AnimeVfiPro:
     def __init__(self, root: CTkDnD) -> None:
         self.root = root
@@ -1980,6 +2080,7 @@ class AnimeVfiPro:
         self.access_summary = ctk.StringVar(value="")
         if ACCESS_FEATURE_ENABLED:
             self._update_access_summary()
+        self.discord = DiscordActivity()
         self._build()
         self.backdrop = Backdrop(self)
         self.root.after(400, self.backdrop.refresh)
@@ -1988,6 +2089,7 @@ class AnimeVfiPro:
         self.root.after(250, lambda: threading.Thread(target=self._startup_device_check, daemon=True).start())
         self.root.after(200, self._lock_window_resize)
         self.model_name.trace_add("write", self._model_changed)
+        self.discord.start()
         self.root.after(100, self._poll_events)
         self.root.after(1000, self._start_gpu_update)
         self.root.after(6000, self._maybe_auto_check_for_updates)
@@ -2195,6 +2297,9 @@ class AnimeVfiPro:
 
     def _set_job_running(self, running: bool) -> None:
         """Pause and Stop show their colours only while a job runs; idle they stay muted."""
+        self.activity_job = f"{self.model_name.get()} {self._frame_rate_choice()}" if running else ""
+        self.activity_since = int(time.time())
+        self._update_discord()
         self.start_button.configure(state="disabled" if running else "normal")
         self.preview_button.configure(state="disabled" if running else "normal")
         self.cancel_button.configure(state="normal" if running else "disabled")
@@ -2883,6 +2988,8 @@ class AnimeVfiPro:
         toggle("Application", "confirm_exit", "Confirm before closing during processing")
         toggle("Application", "save_logs", "Save process logs")
         toggle("Application", "auto_check_updates", "Check for updates automatically")
+        if DISCORD_APP_ID:
+            toggle("Application", "discord_activity", "Show Oniflow on my Discord profile (never the video names)")
         self._build_theme_card(tab_content["Application"], window)
         self._build_ae_extension_card(tab_content["Application"], window)
         creator_card = ctk.CTkFrame(
@@ -3650,8 +3757,8 @@ class AnimeVfiPro:
             for item in self.items:
                 item.status = "Queued"
             self._render_process_status()
-        self._set_job_running(True)
         self.progress.set(0)  # not the end of the job before
+        self._set_job_running(True)
         self._light_progress(False)
         self.progress_text.set("0%")
         self.eta_text.set("ETA --:--")
@@ -4771,7 +4878,13 @@ try {
                         os.startfile(self.output_dir.get())
                     if self.settings["notify_complete"] and not self.previewing:
                         messagebox.showinfo("Oniflow", f"Processing completed. {payload} failed.")
+        self._update_discord()
         self.root.after(100, self._poll_events)
+
+    def _update_discord(self) -> None:
+        self.discord.wanted = discord_activity(
+            self.activity_job, self.progress.get(), self.paused, self.activity_since
+        ) if DISCORD_APP_ID and self.settings["discord_activity"] else None
 
     def _start_gpu_update(self) -> None:
         threading.Thread(target=self._update_gpu, daemon=True).start()
