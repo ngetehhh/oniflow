@@ -107,13 +107,13 @@ DEFAULT_SETTINGS = {
     "bg_amount": 40,
     "bg_dim": 35,
 }
-APP_VERSION = "0.9.33-beta"
+APP_VERSION = "0.9.34-beta"
 UPDATE_REQUEST_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "User-Agent": f"Oniflow/{APP_VERSION}",
 }
 # Public number of the application "Oniflow" on discord.com/developers. Its name is what Discord shows.
-DISCORD_APP_ID = ""
+DISCORD_APP_ID = "1586270911575761008"
 DISCORD_LOGO = "https://raw.githubusercontent.com/ngetehhh/oniflow/main/assets/oniflow-logo.png"
 ACCESS_FEATURE_ENABLED = False
 OFFLINE_LICENSE_REQUIRED = True
