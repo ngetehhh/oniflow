@@ -153,11 +153,8 @@ function oni_rampRange(layerId) {
         }
         previous = value;
     }
-    // Every keyframe must stay inside the new file. An expression can point anywhere.
-    for (var k = 1; k <= remap.numKeys; k++) {
-        low = Math.min(low, remap.keyValue(k));
-        high = Math.max(high, remap.keyValue(k));
-    }
+    // Only what the layer shows: a cut from a whole episode still has keyframes at the episode's
+    // start and end (oni_trimRemap takes those away). An expression can point anywhere.
     if (remap.expressionEnabled) {
         low = 0;
         high = duration;
@@ -296,6 +293,74 @@ function oni_placeResult(layerId, file, kind, label, offset, hideOriginal) {
     }
 }
 
+// A keyframe at this time that leaves the curve as it is: the eased part it falls in is split in two.
+function oni_splitRemap(remap, time) {
+    var next = 1;
+    while (next <= remap.numKeys && remap.keyTime(next) < time - 0.0001) next++;
+    if (next === 1 || next > remap.numKeys) {
+        remap.setValueAtTime(time, remap.valueAtTime(time, true)); // before the first or after the last one
+        return;
+    }
+    if (Math.abs(remap.keyTime(next) - time) <= 0.0001) return;
+    var a = next - 1;
+    var t0 = remap.keyTime(a), t3 = remap.keyTime(next), v0 = remap.keyValue(a), v3 = remap.keyValue(next);
+    var outType = remap.keyOutInterpolationType(a), inType = remap.keyInInterpolationType(next);
+    var hold = KeyframeInterpolationType.HOLD, linear = KeyframeInterpolationType.LINEAR;
+    var bezier = KeyframeInterpolationType.BEZIER;
+    var value = remap.valueAtTime(time, true);
+    if (outType === hold || (outType === linear && inType === linear)) {
+        var plain = remap.addKey(time);
+        remap.setValueAtKey(plain, value);
+        remap.setInterpolationTypeAtKey(plain, outType === hold ? hold : linear, outType === hold ? hold : linear);
+        return;
+    }
+    var span = t3 - t0, straight = (v3 - v0) / span;
+    var out = remap.keyOutTemporalEase(a)[0], into = remap.keyInTemporalEase(next)[0];
+    // After Effects gives the linear side of a half-eased part a handle of a sixth.
+    var aOut = outType === linear ? [1 / 6, straight] : [out.influence / 100, out.speed];
+    var bIn = inType === linear ? [1 / 6, straight] : [into.influence / 100, into.speed];
+    var points = [[t0, v0], [t0 + aOut[0] * span, v0 + aOut[1] * aOut[0] * span],
+        [t3 - bIn[0] * span, v3 - bIn[1] * bIn[0] * span], [t3, v3]];
+    function between(p, q, u) { return [p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u]; }
+    function split(u) {
+        var p = between(points[0], points[1], u), q = between(points[1], points[2], u), w = between(points[2], points[3], u);
+        var l = between(p, q, u), m = between(q, w, u);
+        return { l1: p, l2: l, middle: between(l, m, u), r1: m, r2: w };
+    }
+    var from = 0, to = 1, parts;
+    for (var i = 0; i < 50; i++) {
+        parts = split((from + to) / 2);
+        if (parts.middle[0] < time) from = (from + to) / 2;
+        else to = (from + to) / 2;
+    }
+    function ease(p, q, length) {
+        var width = q[0] - p[0];
+        return new KeyframeEase(width > 1e-9 ? (q[1] - p[1]) / width : 0, Math.min(100, Math.max(0.1, width / length * 100)));
+    }
+    var first = [remap.keyInTemporalEase(a), remap.keyInInterpolationType(a)];
+    var last = [remap.keyOutTemporalEase(next), remap.keyOutInterpolationType(next)];
+    var key = remap.addKey(time);
+    remap.setValueAtKey(key, value);
+    remap.setInterpolationTypeAtKey(key, bezier, bezier);
+    remap.setTemporalContinuousAtKey(key, false);
+    remap.setTemporalEaseAtKey(key, [ease(parts.l2, parts.middle, time - t0)], [ease(parts.middle, parts.r1, t3 - time)]);
+    remap.setInterpolationTypeAtKey(a, first[1], bezier);
+    remap.setTemporalEaseAtKey(a, first[0], [ease(points[0], parts.l1, time - t0)]);
+    remap.setInterpolationTypeAtKey(a, first[1], bezier);
+    remap.setInterpolationTypeAtKey(key + 1, bezier, last[1]);
+    remap.setTemporalEaseAtKey(key + 1, [ease(parts.r2, points[3], t3 - time)], last[0]);
+    remap.setInterpolationTypeAtKey(key + 1, bezier, last[1]);
+}
+
+// Take away the keyframes outside the layer's in and out point; the speeds in between stay.
+function oni_trimRemap(remap, inPoint, outPoint) {
+    if (remap.keyTime(1) < inPoint - 0.0001) oni_splitRemap(remap, inPoint);
+    if (remap.keyTime(remap.numKeys) > outPoint + 0.0001) oni_splitRemap(remap, outPoint);
+    for (var k = remap.numKeys; k >= 1; k--) {
+        if (remap.keyTime(k) < inPoint - 0.0001 || remap.keyTime(k) > outPoint + 0.0001) remap.removeKey(k);
+    }
+}
+
 // Put an interpolated video under a copy of a speed-changed layer: its Time Remap keyframes,
 // easing, stretch, masks and effects stay. start: source time of the new file's first frame.
 function oni_placeRamp(layerId, file, label, start, hideOriginal) {
@@ -312,8 +377,9 @@ function oni_placeRamp(layerId, file, label, start, hideOriginal) {
         var outPoint = layer.outPoint;
         result = layer.duplicate();
         if (layer.timeRemapEnabled) {
-            // Moving every value by the same amount leaves speeds and easing as they are.
             var remap = result.property("ADBE Time Remapping");
+            if (!remap.expressionEnabled) oni_trimRemap(remap, inPoint, outPoint); // else the whole video was read
+            // Moving every value by the same amount leaves speeds and easing as they are.
             for (var k = 1; start > 0 && k <= remap.numKeys; k++) {
                 remap.setValueAtKey(k, Math.max(0, remap.keyValue(k) - start));
             }
