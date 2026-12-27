@@ -1305,7 +1305,7 @@ async function interpolateLayer(item, folder) {
     let started = 0;
     await run(state.engine.python, [state.engine.app, "--ae-job", job], (line) => {
       // The first time for every video size; the frames wait for it.
-      if (line.includes("preparing TensorRT")) setItem(item, item.status, "Preparing TensorRT, only needed once…");
+      if (line.includes("preparing TensorRT")) setItem(item, item.status, "First time: preparing TensorRT, can take a few minutes…");
       const match = line.match(PROGRESS_RE);
       if (!match) return;
       const now = Date.now();
