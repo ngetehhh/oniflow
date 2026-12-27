@@ -1189,7 +1189,7 @@ class TensorrtTests(unittest.TestCase):
                 time.sleep(0.02)
                 return value
 
-        def started(calls, load_seconds, saved=True):
+        def started(calls, load_seconds="", saved=True):
             """After how many calls TensorRT was started; None when it was not."""
             with tempfile.TemporaryDirectory() as folder, patch.object(torch.cuda, "synchronize"), \
                     contextlib.redirect_stdout(io.StringIO()):
@@ -1198,8 +1198,7 @@ class TensorrtTests(unittest.TestCase):
                 engine.parent.mkdir()
                 if saved:
                     engine.touch()
-                if load_seconds:
-                    (engine.parent / "load_seconds.txt").write_text(str(load_seconds))
+                (engine.parent / "load_seconds.txt").write_text(load_seconds)
                 begun = []
 
                 def prepare(inputs, shapes):
@@ -1213,11 +1212,12 @@ class TensorrtTests(unittest.TestCase):
                     network(torch.zeros(1))
                 return begun[0] if begun else None
 
-        self.assertEqual(started(None, 50), 1)  # length not known: as before
-        self.assertIsNone(started(56, 50))  # saves half a second, costs 50
-        self.assertEqual(started(20_000, 50), 3)  # one call to warm up, one to measure
-        self.assertEqual(started(2_000, 0), 3)  # 20 seconds against the usual 10
-        self.assertIsNone(started(2_000, 0, saved=False))  # but not worth preparing it first
+        self.assertEqual(started(None, "50 50"), 1)  # length not known: as before
+        self.assertIsNone(started(56, "50 50"))  # saves half a second, costs 50
+        self.assertEqual(started(20_000, "50 50"), 3)  # one call to warm up, one to measure
+        for not_known_to_be_slow in ("", "50", "50 0.2", "0.2 50", "damaged"):
+            self.assertEqual(started(56, not_known_to_be_slow), 3)
+        self.assertEqual(started(56, "50 50", saved=False), 3)  # prepared once, for all later videos
 
     def test_engine_gets_tensorrt_only_when_on_and_complete(self):
         settings = dict(anime_vfi_gui.DEFAULT_SETTINGS)

@@ -29,9 +29,9 @@ Settings > Performance > TensorRT makes GMFSS faster on NVIDIA GeForce GTX 16-se
 most of all with high multipliers such as 8x. The picture stays the same.
 
 - Oniflow checks your card and downloads only the files it needs from NVIDIA, 330 to 500 MB.
-- TensorRT has to load for every job: about 10 seconds on new cards, up to a minute on older ones. Oniflow measures
-  this and leaves TensorRT out when the video is too short to gain from it.
-- The first longer video of every size also has to be prepared: seconds on new cards, about 4 minutes on an
+- TensorRT has to load for every job. That takes about a second, but up to a minute on some PCs. Oniflow measures
+  it and, on a slow PC, leaves TensorRT out when the video is too short to gain from it.
+- The first video of every size also has to be prepared: seconds on new cards, about 4 minutes on an
   RTX 2060 SUPER. The result is saved.
 - If TensorRT cannot be used for a video, for example without enough free VRAM, Oniflow works as it does without it.
 

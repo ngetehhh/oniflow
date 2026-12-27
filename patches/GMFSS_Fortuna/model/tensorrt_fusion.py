@@ -2,7 +2,7 @@
 
 Used when the app passes the folder with the downloaded TensorRT files in ONIFLOW_TENSORRT.
 TensorRT prepares the network once for every video size; the result is saved next to the files.
-Loading it takes 10 seconds to a minute in every run, so a short video is left to PyTorch.
+Loading it takes a second, but on some PCs a minute in every run; there a short video is left to PyTorch.
 Anything that goes wrong only means that PyTorch does the work, as it does without TensorRT.
 """
 import ctypes
@@ -23,9 +23,6 @@ MAX_SAVED = 24  # two for each video size that is also upscaled
 # Rounding leaves about 0.0003 between the two; a wrong network is far above this.
 MAX_DIFFERENCE = 0.002
 TIME_SAVED = 0.5  # part of PyTorch's time for a call that TensorRT saves
-# What starting TensorRT costs, in seconds, as long as this PC has not measured it.
-LOAD_SECONDS = 10
-PREPARE_SECONDS = 60  # up to four minutes on an RTX 2060 SUPER, but it is saved for the next videos
 
 
 def load_tensorrt(folder):
@@ -172,18 +169,20 @@ class TensorRTFusion:
     def _load_time_file(self):
         return self.folder / "prepared" / "load_seconds.txt"
 
-    def _start_seconds(self, shapes):
-        """What it takes on this PC until TensorRT does the work."""
-        if not self._saved_file(shapes).is_file():
-            return PREPARE_SECONDS
+    def _load_times(self):
+        """The last two load times of this PC, in seconds."""
         try:
-            return float(self._load_time_file().read_text())
+            return [float(value) for value in self._load_time_file().read_text().split()][-2:]
         except (OSError, ValueError):
-            return LOAD_SECONDS
+            return []
 
     def _pays_off(self, shapes):
-        gain = self.calls_left * self.model_seconds[shapes] * TIME_SAVED
-        return gain > self._start_seconds(shapes)
+        times = self._load_times()
+        # Once can be slow by chance, such as the first time after Windows has started. Preparing
+        # a new size is worth it too: it is saved for the next videos.
+        if len(times) < 2 or not self._saved_file(shapes).is_file():
+            return True
+        return self.calls_left * self.model_seconds[shapes] * TIME_SAVED > min(times)
 
     def _timed_model(self, inputs, shapes):
         torch.cuda.synchronize()
@@ -242,7 +241,8 @@ class TensorRTFusion:
             else:
                 os.utime(saved)
             try:
-                self._load_time_file().write_text(f"{time.perf_counter() - start - building:.1f}")
+                times = [*self._load_times(), time.perf_counter() - start - building][-2:]
+                self._load_time_file().write_text(" ".join(f"{value:.1f}" for value in times))
             except OSError:
                 pass  # the next run goes by the usual time
             self.engine, self.shapes = engine, shapes
