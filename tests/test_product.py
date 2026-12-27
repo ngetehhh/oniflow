@@ -1,5 +1,7 @@
 import sys
+import contextlib
 import ctypes
+import io
 import shutil
 import struct
 import subprocess
@@ -1168,6 +1170,54 @@ class TensorrtTests(unittest.TestCase):
             self.assertIn(name, anime_vfi_gui.tensorrt_files(capability)[-1].name)
         for capability in ("", "6.1", "7.0"):
             self.assertEqual(anime_vfi_gui.tensorrt_files(capability), [])
+
+    def test_tensorrt_is_left_out_when_loading_takes_longer_than_it_saves(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("PyTorch is not installed")
+        import time
+        with patch.object(sys, "path", [str(ROOT / "patches" / "GMFSS_Fortuna"), *sys.path]):
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "tensorrt_fusion", ROOT / "patches" / "GMFSS_Fortuna" / "model" / "tensorrt_fusion.py")
+            fusion = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(fusion)
+
+        class Slow(torch.nn.Module):
+            def forward(self, value):
+                time.sleep(0.02)
+                return value
+
+        def started(calls, load_seconds, saved=True):
+            """After how many calls TensorRT was started; None when it was not."""
+            with tempfile.TemporaryDirectory() as folder, patch.object(torch.cuda, "synchronize"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                network = fusion.TensorRTFusion(Slow(), folder)
+                engine = Path(folder) / "prepared" / "a.engine"
+                engine.parent.mkdir()
+                if saved:
+                    engine.touch()
+                if load_seconds:
+                    (engine.parent / "load_seconds.txt").write_text(str(load_seconds))
+                begun = []
+
+                def prepare(inputs, shapes):
+                    begun.append(count)
+                    network.shapes, network.engine = shapes, lambda inputs: inputs[0]
+                    return inputs[0]
+
+                network._saved_file, network._prepare = lambda shapes: engine, prepare
+                network.expect(calls)
+                for count in range(1, 7):
+                    network(torch.zeros(1))
+                return begun[0] if begun else None
+
+        self.assertEqual(started(None, 50), 1)  # length not known: as before
+        self.assertIsNone(started(56, 50))  # saves half a second, costs 50
+        self.assertEqual(started(20_000, 50), 3)  # one call to warm up, one to measure
+        self.assertEqual(started(2_000, 0), 3)  # 20 seconds against the usual 10
+        self.assertIsNone(started(2_000, 0, saved=False))  # but not worth preparing it first
 
     def test_engine_gets_tensorrt_only_when_on_and_complete(self):
         settings = dict(anime_vfi_gui.DEFAULT_SETTINGS)

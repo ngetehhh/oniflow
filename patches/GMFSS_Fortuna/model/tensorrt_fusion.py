@@ -2,6 +2,7 @@
 
 Used when the app passes the folder with the downloaded TensorRT files in ONIFLOW_TENSORRT.
 TensorRT prepares the network once for every video size; the result is saved next to the files.
+Loading it takes 10 seconds to a minute in every run, so a short video is left to PyTorch.
 Anything that goes wrong only means that PyTorch does the work, as it does without TensorRT.
 """
 import ctypes
@@ -9,6 +10,7 @@ import hashlib
 import importlib.util
 import os
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +22,10 @@ BUILD = "10.15.1.29-1"  # TensorRT and network version; saved networks of anothe
 MAX_SAVED = 24  # two for each video size that is also upscaled
 # Rounding leaves about 0.0003 between the two; a wrong network is far above this.
 MAX_DIFFERENCE = 0.002
+TIME_SAVED = 0.5  # part of PyTorch's time for a call that TensorRT saves
+# What starting TensorRT costs, in seconds, as long as this PC has not measured it.
+LOAD_SECONDS = 10
+PREPARE_SECONDS = 60  # up to four minutes on an RTX 2060 SUPER, but it is saved for the next videos
 
 
 def load_tensorrt(folder):
@@ -149,12 +155,45 @@ class TensorRTFusion:
 
     def __init__(self, model, folder):
         self.model, self.folder = model, Path(folder)
-        self.trt = load_tensorrt(folder)
+        self.trt = None
         self.weights_hash = hashlib.sha256()
         for name, value in sorted(model.state_dict().items()):
             self.weights_hash.update(name.encode() + value.cpu().numpy().tobytes())
         self.shapes = self.engine = None
         self.off = False
+        self.calls_left = None  # None: not known, always use TensorRT
+        self.warm = self.too_short = False
+        self.model_seconds = {}  # time of one call in PyTorch, for each size
+
+    def expect(self, calls):
+        """How many calls are still to come, told at the start of each video."""
+        self.calls_left, self.too_short = calls, False
+
+    def _load_time_file(self):
+        return self.folder / "prepared" / "load_seconds.txt"
+
+    def _start_seconds(self, shapes):
+        """What it takes on this PC until TensorRT does the work."""
+        if not self._saved_file(shapes).is_file():
+            return PREPARE_SECONDS
+        try:
+            return float(self._load_time_file().read_text())
+        except (OSError, ValueError):
+            return LOAD_SECONDS
+
+    def _pays_off(self, shapes):
+        gain = self.calls_left * self.model_seconds[shapes] * TIME_SAVED
+        return gain > self._start_seconds(shapes)
+
+    def _timed_model(self, inputs, shapes):
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        result = self.model(*inputs)
+        torch.cuda.synchronize()
+        if self.warm:  # the first call of all also starts the graphics card up
+            self.model_seconds[shapes] = time.perf_counter() - start
+        self.warm = True
+        return result
 
     def _saved_file(self, shapes):
         key = self.weights_hash.copy()
@@ -167,6 +206,10 @@ class TensorRTFusion:
         self.engine = None  # frees the one for the previous size first
         saved = self._saved_file(shapes)
         expected = self.model(*inputs).float()
+        torch.cuda.synchronize()
+        start, building = time.perf_counter(), 0
+        print("VFI_NOTICE loading TensorRT, this can take a minute", flush=True)
+        self.trt = self.trt or load_tensorrt(self.folder)
         for reuse in (True, False):
             if reuse and not saved.is_file():
                 continue
@@ -174,7 +217,10 @@ class TensorRTFusion:
                 if not reuse:
                     print("VFI_NOTICE preparing TensorRT for this video size, only needed once", flush=True)
                     torch.cuda.empty_cache()
+                before = time.perf_counter()
                 data = saved.read_bytes() if reuse else _build(self.trt, self.folder, self.model, shapes)
+                if not reuse:
+                    building = time.perf_counter() - before
                 engine = _Engine(self.trt, data)
                 difference = float((engine(inputs).float() - expected).abs().mean())
                 if not difference <= MAX_DIFFERENCE:  # also catches NaN
@@ -195,6 +241,10 @@ class TensorRTFusion:
                 self._save(saved, data)
             else:
                 os.utime(saved)
+            try:
+                self._load_time_file().write_text(f"{time.perf_counter() - start - building:.1f}")
+            except OSError:
+                pass  # the next run goes by the usual time
             self.engine, self.shapes = engine, shapes
             print("VFI_NOTICE TensorRT is on", flush=True)
             return expected
@@ -212,10 +262,19 @@ class TensorRTFusion:
             print(f"VFI_NOTICE could not save the prepared TensorRT network: {exc}", flush=True)
 
     def __call__(self, *inputs):
-        if self.off:
+        if self.calls_left is not None:
+            self.calls_left -= 1
+        if self.off or self.too_short:
             return self.model(*inputs)
+        shapes = tuple(tuple(value.shape) for value in inputs)
+        if shapes != self.shapes and self.calls_left is not None:
+            if shapes not in self.model_seconds:
+                return self._timed_model(inputs, shapes)
+            if not self._pays_off(shapes):
+                self.too_short = True
+                print("VFI_NOTICE this video is too short to gain from TensorRT, going on without it", flush=True)
+                return self.model(*inputs)
         try:
-            shapes = tuple(tuple(value.shape) for value in inputs)
             if shapes != self.shapes:
                 return self._prepare(inputs, shapes)
             return self.engine(inputs)

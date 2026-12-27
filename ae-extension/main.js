@@ -1304,7 +1304,8 @@ async function interpolateLayer(item, folder) {
     setItem(item, "loading", `Starting the Oniflow engine for ${layer.name}…`);
     let started = 0;
     await run(state.engine.python, [state.engine.app, "--ae-job", job], (line) => {
-      // The first time for every video size; the frames wait for it.
+      // The frames wait for these; preparing is only needed the first time for every video size.
+      if (line.includes("loading TensorRT")) setItem(item, item.status, "Loading TensorRT, can take a minute…");
       if (line.includes("preparing TensorRT")) setItem(item, item.status, "First time: preparing TensorRT, can take a few minutes…");
       const match = line.match(PROGRESS_RE);
       if (!match) return;

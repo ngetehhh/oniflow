@@ -320,7 +320,7 @@ def pad_image(img):
     else:
         return F.pad(img, padding)
 
-def process_video(user_args):
+def process_video(user_args, videos_left=1):
     global args, h, w, padding, left, vid_out
     args = user_args
     if not args.video is None:
@@ -381,6 +381,10 @@ def process_video(user_args):
     else:
         step = Fraction(1, args.multi)  # image sequences have no source frame rate
     next_position = Fraction(0)  # time of the next output frame, in source frames
+    if hasattr(getattr(model, 'fusionnet', None), 'expect'):
+        # New frames of this video; the next ones of a batch are taken to be as long.
+        new_frames = int((tot_frame - 1) * max(0, 1 / step - 1))
+        model.fusionnet.expect(new_frames * videos_left if tot_frame > 1 else None)
     scene_cuts = 0
     if args.montage:
         lastframe = lastframe[:, left: left + w]
@@ -517,7 +521,7 @@ try:
             raise ValueError('Batch manifest must contain a non-empty list of jobs')
         for index, job in enumerate(jobs[args.batch_start - 1:], start=args.batch_start):
             print('VFI_BATCH_ITEM {} {}'.format(index, len(jobs)), flush=True)
-            process_video(build_job_args(args, job))
+            process_video(build_job_args(args, job), len(jobs) - index + 1)
     else:
         process_video(args)
 except EngineError as exc:
