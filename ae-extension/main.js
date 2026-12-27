@@ -24,6 +24,12 @@ const MAX_RAMP_MULTIPLIER = 10;
 const QUALITIES = ["Fast", "Normal", "Quality"];
 const PROGRESS_RE = /VFI_PROGRESS\s+(\d+)\s+(\d+)/;
 const DATA_FOLDER = path.join(process.env.LOCALAPPDATA || os.homedir(), "Oniflow");
+const twoDigits = (value) => String(value).padStart(2, "0");
+const dateStamp = (d) => `${d.getFullYear()}${twoDigits(d.getMonth() + 1)}${twoDigits(d.getDate())}`;
+const clock = (d, separator) => [d.getHours(), d.getMinutes(), d.getSeconds()].map(twoDigits).join(separator);
+const OPENED = new Date();
+// Next to the app's own logs (oniflow-*.log); one file each time the panel is opened.
+const LOG_FILE = path.join(DATA_FOLDER, "logs", `ae-panel-${dateStamp(OPENED)}-${clock(OPENED, "")}.log`);
 const PANEL_SETTINGS_FILE = path.join(DATA_FOLDER, "ae_panel_settings.json");
 // Every choice made in the panel is saved here and becomes the default next time.
 const DEFAULT_PANEL_SETTINGS = {
@@ -90,6 +96,14 @@ function evalHost(script) {
       else resolve(data);
     });
   });
+}
+
+function hostVersion() {
+  try {
+    return JSON.parse(window.__adobe_cep__.getHostEnvironment()).appVersion;
+  } catch (error) {
+    return "of an unknown version";
+  }
 }
 
 const hostString = (value) => JSON.stringify(String(value));
@@ -253,6 +267,19 @@ function pickModelFamily(family) {
 
 function readAppSettings() {
   return readJson(path.join(DATA_FOLDER, "user_settings.json"), {});
+}
+
+// ---------- Log ----------
+
+// Follows the app's "Save process logs" setting. A log that cannot be written never stops a job.
+function log(text) {
+  if (readAppSettings().save_logs === false) return;
+  try {
+    fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
+    fs.appendFileSync(LOG_FILE, `[${clock(new Date(), ":")}] ${text}\n`);
+  } catch (error) {
+    // No room or no access: go on without it.
+  }
 }
 
 // ---------- Panel settings ----------
@@ -878,6 +905,7 @@ async function browseFolder() {
 let messageTimer = 0;
 
 function setMessage(text, kind) {
+  if (kind === "error") log(text);
   const box = $("message");
   box.textContent = text || "";
   box.className = `message ${kind || ""}${text ? "" : " hidden"}`;
@@ -1157,6 +1185,7 @@ function run(command, args, onLine) {
     });
     state.process = child;
     const tail = [];
+    let progressLogged = 0;
     let pending = "";
     const consume = (chunk) => {
       pending += chunk.toString("utf8");
@@ -1167,6 +1196,12 @@ function run(command, args, onLine) {
         if (!line) continue;
         tail.push(line);
         if (tail.length > 40) tail.shift();
+        // Progress comes for every frame: one line in ten seconds is enough to see where it stopped.
+        if (!PROGRESS_RE.test(line)) log(line);
+        else if (Date.now() - progressLogged >= 10000) {
+          progressLogged = Date.now();
+          log(line);
+        }
         if (onLine) onLine(line);
       }
     };
@@ -1175,6 +1210,7 @@ function run(command, args, onLine) {
     child.on("error", reject);
     child.on("close", (code) => {
       state.process = null;
+      log(`${path.basename(command)} ended with code ${code}`);
       if (state.cancelled) reject(new Error("Cancelled."));
       else if (code === 0) resolve();
       else reject(new Error(explainFailure(tail)));
@@ -1245,6 +1281,7 @@ async function prepareInput(item, workFolder) {
 
 async function interpolateLayer(item, folder) {
   const layer = item.layer;
+  log(`Interpolating ${layer.name} (${layer.kind}, ${formatFps(layer.fps)} fps)`);
   const workFolder = fs.mkdtempSync(path.join(os.tmpdir(), "oniflow-ae-"));
   try {
     const { file: input, offset, clipStart } = await prepareInput(item, workFolder);
@@ -1263,9 +1300,12 @@ async function interpolateLayer(item, folder) {
       duplicate_frames: state.settings.useDuplicates ? state.settings.duplicateFrames : "Off",
       backend: state.settings.backend,
     }));
+    log(`Settings: ${target.choice}, model ${state.settings.backend || "of the app"}, ${format}, TensorRT ${readAppSettings().tensorrt ? "on" : "off"}`);
     setItem(item, "loading", `Starting the Oniflow engine for ${layer.name}…`);
     let started = 0;
     await run(state.engine.python, [state.engine.app, "--ae-job", job], (line) => {
+      // The first time for every video size; the frames wait for it.
+      if (line.includes("preparing TensorRT")) setItem(item, item.status, "Preparing TensorRT, only needed once…");
       const match = line.match(PROGRESS_RE);
       if (!match) return;
       const now = Date.now();
@@ -1288,6 +1328,7 @@ async function interpolateLayer(item, folder) {
       } else await evalHost(`oni_placeResult(${layer.id}, ${hostString(output)}, ${hostString(layer.kind)}, ${hostString(target.label)}, ${offset}, ${hide})`);
     }
     setItem(item, "done");
+    log(`Finished: ${output}`);
   } finally {
     removePath(workFolder);
   }
@@ -1324,6 +1365,7 @@ async function interpolate() {
   }
   state.queue = queue;
   state.busy = true;
+  log(`Oniflow ${state.engine.version}, After Effects ${hostVersion()}: ${queue.length} layer(s), saving in ${folder}`);
   state.cancelled = false;
   state.rate = 0;
   state.started = Date.now();
@@ -1370,6 +1412,7 @@ async function interpolate() {
 
 function cancel() {
   state.cancelled = true;
+  log("Cancel was pressed.");
   $("cancel").disabled = true;
   if (state.process) {
     childProcess.execFile("taskkill", ["/PID", String(state.process.pid), "/T", "/F"], { windowsHide: true }, () => {});
