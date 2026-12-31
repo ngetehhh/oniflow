@@ -766,6 +766,18 @@ class ProductTests(unittest.TestCase):
                 self.assertEqual(run(True), 3)
                 self.assertTrue((links[0] / "other.aex").is_file())
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_app_and_panel_offer_the_effect_in_the_same_versions(self):
+        script = (ROOT / "ae-extension" / "host.jsx").read_text(encoding="utf-8") + """
+            var app = { effects: [], version: "" }, offered = [];
+            for (var v = 15; v < 32; v++) {
+                app.version = v + ".0x1";
+                if (JSON.parse(oni_hasRamp()).possible) offered.push(String(v));
+            }
+            console.log(JSON.stringify(offered));"""
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=True)
+        self.assertEqual(json.loads(result.stdout), list(anime_vfi_gui.AE_EFFECT_VERSIONS))
+
     @unittest.skipUnless(sys.platform == "win32", "Windows updater")
     def test_patch_updater_replaces_effect_files_an_open_after_effects_uses(self):
 

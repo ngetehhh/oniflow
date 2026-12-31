@@ -1698,7 +1698,9 @@ def remove_ae_extension() -> None:
 # The Oniflow Ramp effect (Time Remap, Dedupe + Remap) stays in the app folder. After Effects gets
 # a folder link to it, so an update of Oniflow updates the effect, without asking for permission again.
 AE_EFFECT_SOURCE = ROOT / "ae-effect"
-AE_EFFECT_VERSIONS = ("18", "24", "25", "26")  # only versions the effect was tested in; host.jsx has the same list
+# After Effects 2021 to 2027 (there is no 19, 20 or 21); host.jsx has the same list.
+# Tried in all but 22 and 23, which lie between versions it runs in.
+AE_EFFECT_VERSIONS = ("18", "22", "23", "24", "25", "26", "27")
 
 
 def ae_effect_links() -> list[Path]:
@@ -4370,7 +4372,7 @@ class AnimeVfiPro:
             card,
             text="Interpolate selected layers directly inside After Effects with the Oniflow engine and your "
             "settings here, or use Time Remap and Dedupe + Remap without rendering first. Both update together "
-            "with Oniflow. Time Remap needs After Effects 2021, 2024, 2025 or 2026, and Windows asks for permission once. "
+            "with Oniflow. Time Remap needs After Effects 2021 to 2027, and Windows asks for permission once. "
             "After turning it on, restart "
             "After Effects and open Window > Extensions > Oniflow.",
             text_color="#b6c2d2",
