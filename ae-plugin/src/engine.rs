@@ -2,7 +2,7 @@
 use half::f16;
 use ort::{environment::Environment, ep::{DirectML, directml::PerformancePreference}, session::Session, value::TensorRef};
 use rayon::prelude::*;
-use std::{ffi::c_void, path::PathBuf, sync::Mutex};
+use std::{collections::HashMap, ffi::c_void, hash::{DefaultHasher, Hasher}, path::PathBuf, sync::Mutex};
 
 /// A picture as the network wants it: red, green and blue apart, sides multiples of 64.
 pub struct Picture {
@@ -31,6 +31,23 @@ impl Picture {
         });
         Self { width, height, data }
     }
+
+    /// Mean difference to a frame of the same size, 0-1, from every 8th pixel each way.
+    fn apart(&self, other: &Self) -> f32 {
+        let w = padded(self.width);
+        let lines = self.data.chunks_exact(w).zip(other.data.chunks_exact(w)).step_by(8);
+        let pairs = lines.flat_map(|(a, b)| a.iter().zip(b).step_by(8));
+        let (sum, n) = pairs.fold((0.0, 0), |(sum, n), (a, b)| (sum + (a.to_f32() - b.to_f32()).abs(), n + 1));
+        sum / n as f32
+    }
+
+    /// Every 8th line is quick to read and enough to tell frames apart.
+    fn add_to(&self, hasher: &mut DefaultHasher) {
+        hasher.write_usize(self.width);
+        for line in self.data.chunks_exact(padded(self.width)).step_by(8) {
+            hasher.write(unsafe { std::slice::from_raw_parts(line.as_ptr().cast(), size_of_val(line)) });
+        }
+    }
 }
 
 struct Loaded {
@@ -38,7 +55,20 @@ struct Loaded {
     /// One per picture size, with and without motion blur, the most recent last.
     sessions: Vec<((usize, usize, bool), Session)>,
     room: fn() -> Option<i64>,
+    /// The share of lines that do not match halfway between two frames.
+    halfway: HashMap<u64, f32>,
 }
+
+/// From this share on, it is measured halfway between the frames. It grows towards either frame, in
+/// fast action by up to 0.2. Taken where the picture is, two frames were first one shot and then
+/// two, and the motion jumped back.
+const UNSURE: f32 = 0.38;
+/// Frames this far apart are always measured halfway: close to one of them, the network sometimes
+/// finds a match (0.24) for a shot that has none (0.71). Seen from 0.24 apart.
+const UNLIKE: f32 = 0.08;
+
+/// Gets the picture as three planes with this line length, and the share of lines that do not match.
+type Take<'a> = &'a mut dyn FnMut([&[f16]; 3], usize, f32);
 
 pub struct Engine(Mutex<Option<Loaded>>);
 
@@ -111,15 +141,15 @@ impl Engine {
     /// movement from the first to the second. With `middle`, a clip frame between them and how far
     /// it still has to move (0..1), that is the picture and the two only give
     /// the movement. Hands it to `take` as three
-    /// planes with this line length. `take` also gets the share of their lines that do not match.
-    pub fn between(&self, first: &Picture, second: &Picture, time: f32, shutter: f32, middle: Option<(&Picture, f32)>, take: impl FnOnce([&[f16]; 3], usize, f32)) -> Result<(), Failure> {
+    /// planes with this line length. `take` also gets the share of their lines that do not match,
+    /// the same at every time.
+    pub fn between(&self, first: &Picture, second: &Picture, time: f32, shutter: f32, middle: Option<(&Picture, f32)>, mut take: impl FnMut([&[f16]; 3], usize, f32)) -> Result<(), Failure> {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
             let environment = ort::init_from(folder().join("onnxruntime.dll"))?.with_telemetry(false).build()?;
-            *guard = Some(Loaded { environment, sessions: Vec::new(), room });
+            *guard = Some(Loaded { environment, sessions: Vec::new(), room, halfway: HashMap::new() });
         }
         let loaded = guard.as_mut().unwrap();
-        let mut take = Some(take);
         let Err(failure) = loaded.run(first, second, time, shutter, middle, &mut take) else { return Ok(()) };
         // Windows resets a graphics card whose driver crashed or hung. Sessions from before that never
         // work again, and hold the lost device so that a new one gets it too: let go of all of them.
@@ -147,7 +177,7 @@ fn is_lost(failure: &dyn std::error::Error) -> bool {
 }
 
 impl Loaded {
-    fn run<F: FnOnce([&[f16]; 3], usize, f32)>(&mut self, first: &Picture, second: &Picture, time: f32, shutter: f32, middle: Option<(&Picture, f32)>, take: &mut Option<F>) -> Result<(), Failure> {
+    fn run(&mut self, first: &Picture, second: &Picture, time: f32, shutter: f32, middle: Option<(&Picture, f32)>, take: Take) -> Result<(), Failure> {
         let loaded = self;
         let (w, h) = (padded(first.width), padded(first.height));
         let kind = (w, h, shutter > 0.0);
@@ -199,9 +229,25 @@ impl Loaded {
         let (_, rest) = made["rest"].try_extract_tensor::<f32>()?;
         let (red, others) = picture.split_at(w * h);
         let (green, blue) = others.split_at(w * h);
-        if let Some(take) = take.take() {
-            take([red, green, blue], w, rest[0]);
+        let rest = rest[0];
+        if time[0] == 0.5 || rest < UNSURE && first.apart(second) < UNLIKE {
+            take([red, green, blue], w, rest);
+            return Ok(());
         }
+        let mut hasher = DefaultHasher::new();
+        first.add_to(&mut hasher);
+        second.add_to(&mut hasher);
+        let key = hasher.finish();
+        if let Some(rest) = loaded.halfway.get(&key) {
+            take([red, green, blue], w, *rest);
+            return Ok(());
+        }
+        let [red, green, blue] = [red, green, blue].map(<[f16]>::to_vec);
+        drop(made);
+        let mut rest = 0.0;
+        loaded.run(first, second, 0.5, shutter[0], None, &mut |_, _, halfway| rest = halfway)?;
+        loaded.halfway.insert(key, rest);
+        take([&red, &green, &blue], w, rest);
         Ok(())
     }
 }
@@ -257,7 +303,7 @@ mod tests {
         call(lost, RELEASE);
         // What the effect did until now: every picture fails.
         for _ in 0..2 {
-            let failure = engine.0.lock().unwrap().as_mut().unwrap().run(&a, &b, 0.5, 0.0, None, &mut Some(|_: [&[f16]; 3], _, _| ())).unwrap_err();
+            let failure = engine.0.lock().unwrap().as_mut().unwrap().run(&a, &b, 0.5, 0.0, None, &mut |_, _, _| ()).unwrap_err();
             assert!(is_lost(&*failure), "{failure}");
         }
         assert_eq!(make().unwrap(), before);
