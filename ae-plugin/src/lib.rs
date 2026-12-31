@@ -402,6 +402,23 @@ fn render<T: Channel>(in_data: &InData, plan: &Plan, skip_repeats: bool, callbac
     Ok(made.map(|_| ()))
 }
 
+/// The render queue only says that something failed; the reason goes to the logs of the app.
+fn log(message: &str) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(time: *mut [u16; 8]);
+    }
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let folder = std::path::Path::new(&local).join("Oniflow").join("logs");
+    let mut time = [0; 8];
+    unsafe { GetLocalTime(&mut time) };
+    let [year, month, _, day, hour, minute, second, _] = time;
+    let _ = std::fs::create_dir_all(&folder);
+    if let Ok(mut file) = std::fs::File::options().append(true).create(true).open(folder.join("ae-effect.log")) {
+        let _ = std::io::Write::write_all(&mut file, format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} {message}\n").as_bytes());
+    }
+}
+
 /// Returns false when the frames belong to different shots, between which there is no picture.
 fn make<T: Channel>(first: &Layer, second: &Layer, output: &mut Layer, between: f64, shutter: f64, middle: Option<(&Layer, f64)>) -> Result<bool, String> {
     // Returns whether the two frames belong to different shots.
@@ -510,6 +527,9 @@ impl AdobePluginGlobal for Plugin {
                 }?;
                 if let Err(message) = made {
                     out_data.set_error_msg(&message.chars().take(250).collect::<String>());
+                    log(&message);
+                    // An error, so that no picture without the effect ends up in a finished video.
+                    return Err(Error::Generic);
                 }
             }
             _ => {}

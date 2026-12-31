@@ -37,6 +37,7 @@ struct Loaded {
     environment: Environment,
     /// One per picture size, with and without motion blur, the most recent last.
     sessions: Vec<((usize, usize, bool), Session)>,
+    room: fn() -> Option<i64>,
 }
 
 pub struct Engine(Mutex<Option<Loaded>>);
@@ -60,9 +61,44 @@ fn folder() -> PathBuf {
     path
 }
 
-/// Pixels of all kept sessions together, enough for two in Full HD: about 1.3 GB of graphics memory
-/// for a million.
+/// Pixels of all kept sessions together, enough for two in Full HD.
 const KEPT: usize = 4_200_000;
+/// Graphics memory a session takes for each pixel.
+const BYTES: usize = 1500;
+
+#[link(name = "dxgi")]
+unsafe extern "system" {
+    fn CreateDXGIFactory1(id: *const u128, factory: *mut *mut c_void) -> i32;
+}
+
+/// Graphics memory After Effects can still use, of what Windows grants it at the moment, less a part
+/// left for its own work. Beyond that Windows moves memory around, slowly enough to reset the card.
+fn room() -> Option<i64> {
+    // IDXGIFactory6 and IDXGIAdapter3, both in every Windows 10 since 1803.
+    const FACTORY: u128 = u128::from_le_bytes([0x4f, 0x69, 0xb6, 0xc1, 0x09, 0xff, 0xa9, 0x44, 0xb0, 0x3c, 0x77, 0x90, 0x0a, 0x0a, 0x1d, 0x17]);
+    const ADAPTER: u128 = u128::from_le_bytes([0xa4, 0x67, 0x59, 0x64, 0x92, 0x13, 0x10, 0x43, 0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd]);
+    type Release = extern "system" fn(*mut c_void) -> u32;
+    type Adapter = extern "system" fn(*mut c_void, u32, u32, *const u128, *mut *mut c_void) -> i32;
+    type Memory = extern "system" fn(*mut c_void, u32, u32, *mut [u64; 4]) -> i32;
+    unsafe {
+        let method = |object: *mut c_void, at: usize| *(*(object as *const *const *const c_void)).add(at);
+        let release = |object| std::mem::transmute::<_, Release>(method(object, 2))(object);
+        let (mut factory, mut adapter, mut memory) = (std::ptr::null_mut(), std::ptr::null_mut(), [0u64; 4]);
+        if CreateDXGIFactory1(&FACTORY, &mut factory) < 0 {
+            return None;
+        }
+        // EnumAdapterByGpuPreference: the first with high performance, as the sessions use.
+        let found = std::mem::transmute::<_, Adapter>(method(factory, 29))(factory, 0, 2, &ADAPTER, &mut adapter);
+        release(factory);
+        if found < 0 {
+            return None;
+        }
+        // QueryVideoMemoryInfo: granted, in use.
+        let known = std::mem::transmute::<_, Memory>(method(adapter, 14))(adapter, 0, 0, &mut memory);
+        release(adapter);
+        (known >= 0 && memory[0] > 0).then(|| (memory[0] - memory[0] / 8) as i64 - memory[1] as i64)
+    }
+}
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -80,7 +116,7 @@ impl Engine {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
             let environment = ort::init_from(folder().join("onnxruntime.dll"))?.with_telemetry(false).build()?;
-            *guard = Some(Loaded { environment, sessions: Vec::new() });
+            *guard = Some(Loaded { environment, sessions: Vec::new(), room });
         }
         let loaded = guard.as_mut().unwrap();
         let mut take = Some(take);
@@ -115,13 +151,19 @@ impl Loaded {
         let loaded = self;
         let (w, h) = (padded(first.width), padded(first.height));
         let kind = (w, h, shutter > 0.0);
+        let full = |needed: usize| (loaded.room)().is_some_and(|room| room < (needed * BYTES) as i64);
         match loaded.sessions.iter().position(|s| s.0 == kind) {
             Some(at) => {
                 let session = loaded.sessions.remove(at);
+                while !loaded.sessions.is_empty() && full(0) {
+                    loaded.sessions.remove(0);
+                }
                 loaded.sessions.push(session);
             }
             None => {
-                while loaded.sessions.len() == 3 || !loaded.sessions.is_empty() && loaded.sessions.iter().map(|s| s.0.0 * s.0.1).sum::<usize>() + w * h > KEPT {
+                while !loaded.sessions.is_empty()
+                    && (loaded.sessions.len() == 3 || loaded.sessions.iter().map(|s| s.0.0 * s.0.1).sum::<usize>() + w * h > KEPT || full(w * h))
+                {
                     loaded.sessions.remove(0);
                 }
                 let session = Session::builder(&loaded.environment)?
@@ -228,5 +270,42 @@ mod tests {
         assert!(message.contains("restart After Effects"));
         call(lost, RELEASE);
         assert_eq!(make().unwrap(), before);
+    }
+
+    /// Needs a graphics card, and the runtime and models next to the test program.
+    #[test]
+    #[ignore]
+    fn lets_go_of_sessions_when_graphics_memory_runs_out() {
+        let picture = |width: usize, height: usize| Picture::new(width, height, |y, lines| {
+            for line in lines {
+                line.fill(f16::from_f32((y / 16) as f32 % 2.0));
+            }
+        });
+        let sizes = [(1280, 704), (704, 1280), (640, 640)];
+        let engine = Engine::new();
+        let run = |(w, h): (usize, usize)| {
+            let a = picture(w, h);
+            let start = std::time::Instant::now();
+            engine.between(&a, &a, 0.5, 0.0, None, |_, _, _| ()).unwrap();
+            (engine.0.lock().unwrap().as_ref().unwrap().sessions.len(), start.elapsed().as_millis(), room().unwrap() >> 20)
+        };
+        println!("room before: {} MB", room().unwrap() >> 20);
+        let start = std::time::Instant::now();
+        (0..100).for_each(|_| assert!(room().is_some()));
+        println!("asking takes {:?}", start.elapsed() / 100);
+        // Enough memory: all are kept.
+        for (n, size) in sizes.into_iter().enumerate() {
+            let made = run(size);
+            println!("{size:?}: {} kept, {} ms, room {} MB", made.0, made.1, made.2);
+            assert_eq!(made.0, n + 1);
+        }
+        println!("again: {:?}", run(sizes[0]));
+        // Overcommitted: only the one in use stays, and its picture is still made.
+        engine.0.lock().unwrap().as_mut().unwrap().room = || Some(-1);
+        for size in sizes {
+            let made = run(size);
+            println!("full, {size:?}: {} kept, {} ms, room {} MB", made.0, made.1, made.2);
+            assert_eq!(made.0, 1);
+        }
     }
 }
