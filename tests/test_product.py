@@ -836,6 +836,26 @@ class ProductTests(unittest.TestCase):
         self.assertIn("instead of 480.000 fps", problem("480 fps", source, video(24000 / 1001, 48)))
         self.assertIn("incomplete", problem("480 fps", source, video(480.0, 400)))
 
+    def test_short_results_keep_their_exact_length(self):
+        """After Effects works the frame rate out from the length: a rounded one gave 483 fps for 480."""
+        tools = ROOT / "tools"
+        if not (tools / "ffmpeg.exe").is_file():
+            self.skipTest("ffmpeg is not here")
+        with tempfile.TemporaryDirectory() as folder:
+            silent, output = Path(folder) / "silent.mkv", Path(folder) / "out.mp4"
+            for rate, slow in (("480/1", 1), ("192000/1001", 1), ("240/1", 4)):
+                anime_vfi.run_command([str(tools / "ffmpeg.exe"), "-v", "error", "-y", "-f", "lavfi", "-i",
+                                       f"testsrc2=s=320x180:r={rate}", "-frames:v", "57", "-c:v", "ffv1", str(silent)], capture=True)
+                info = anime_vfi.replace(anime_vfi.probe_video(silent), fps=anime_vfi.parse_rate(rate), frame_count=57)
+                config = {"encoder": {"codec": "mpeg4", "pixel_format": "yuv420p"}, "audio": {"mute": True}}
+                with patch("builtins.print"), patch.object(anime_vfi, "run_command", return_value=None) as run, \
+                        patch.object(anime_vfi, "probe_video", return_value=info):
+                    anime_vfi.mux_final(silent, silent, output, config, slow, info)
+                command = run.call_args.args[0]
+                ticks = int(command[command.index("-movie_timescale") + 1])
+                self.assertAlmostEqual(57 * slow / info.fps * ticks % 1 % 0.999, 0, delta=0.01)
+                self.assertGreaterEqual(ticks, 90000)
+
     def test_after_effects_job_with_a_wrong_result_fails_and_leaves_no_file(self):
         source = anime_vfi.VideoInfo(64, 36, 24.0, 2.0, 48, "ffv1", "yuv420p", False, False)
         for fps, code in ((480.0, 0), (24.0, 3)):

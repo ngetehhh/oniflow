@@ -416,7 +416,7 @@ fn make<T: Channel>(first: &Layer, second: &Layer, output: &mut Layer, between: 
                     pixels::write::<T>(output, planes, stride, alpha);
                 }
             })
-            .map_err(|e| format!("Oniflow Ramp could not start the graphics card: {e}"))?;
+            .map_err(|e| format!("Oniflow Ramp could not use the graphics card: {e}"))?;
         Ok::<bool, String>(cut)
     };
     if run(false, output)? {

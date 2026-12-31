@@ -561,6 +561,13 @@ def mux_final(
                     command.extend([f"-c:s:{number}", "srt"])
             command.extend(["-map", "1:t?"])  # the fonts of the subtitles
         command.extend(["-c:a", "copy" if audio.get("copy_for_mkv", True) else "aac"])
+    if output.suffix.lower() in (".mp4", ".mov"):
+        # Lengths are stored in milliseconds otherwise. That cut a little off the last frame, and
+        # After Effects read a clip of 57 frames at 480 fps as 483.185 fps.
+        ticks = int(exact_rate(silent_info.fps / max(slow_motion_factor, 1)).partition("/")[0])
+        ticks *= math.ceil(90000 / ticks)
+        if ticks < 2**31:
+            command.extend(["-movie_timescale", str(ticks)])
     # Keep every interpolated frame: end at the video's length rather than at
     # the shortest stream, which cut the video when the audio was shorter.
     video_duration = silent_info.frame_count / silent_info.fps * max(slow_motion_factor, 1)

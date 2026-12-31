@@ -77,13 +77,43 @@ impl Engine {
     /// the movement. Hands it to `take` as three
     /// planes with this line length. `take` also gets the share of their lines that do not match.
     pub fn between(&self, first: &Picture, second: &Picture, time: f32, shutter: f32, middle: Option<(&Picture, f32)>, take: impl FnOnce([&[f16]; 3], usize, f32)) -> Result<(), Failure> {
-        let (w, h) = (padded(first.width), padded(first.height));
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
             let environment = ort::init_from(folder().join("onnxruntime.dll"))?.with_telemetry(false).build()?;
             *guard = Some(Loaded { environment, sessions: Vec::new() });
         }
         let loaded = guard.as_mut().unwrap();
+        let mut take = Some(take);
+        let Err(failure) = loaded.run(first, second, time, shutter, middle, &mut take) else { return Ok(()) };
+        // Windows resets a graphics card whose driver crashed or hung. Sessions from before that never
+        // work again, and hold the lost device so that a new one gets it too: let go of all of them.
+        // After running out of memory, that leaves room.
+        loaded.sessions.clear();
+        if is_lost(&*failure) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        let again = loaded.run(first, second, time, shutter, middle, &mut take);
+        if again.is_err() {
+            loaded.sessions.clear();
+        }
+        again.map_err(|e| if is_lost(&*e) {
+            "Windows reset the graphics card (its driver crashed, or it was overloaded). Save your project and restart After Effects.".into()
+        } else {
+            e
+        })
+    }
+}
+
+/// DXGI_ERROR_DEVICE_REMOVED, _HUNG, _RESET and _DRIVER_INTERNAL_ERROR.
+fn is_lost(failure: &dyn std::error::Error) -> bool {
+    let text = failure.to_string().to_uppercase();
+    ["887A0005", "887A0006", "887A0007", "887A0020"].iter().any(|code| text.contains(code))
+}
+
+impl Loaded {
+    fn run<F: FnOnce([&[f16]; 3], usize, f32)>(&mut self, first: &Picture, second: &Picture, time: f32, shutter: f32, middle: Option<(&Picture, f32)>, take: &mut Option<F>) -> Result<(), Failure> {
+        let loaded = self;
+        let (w, h) = (padded(first.width), padded(first.height));
         let kind = (w, h, shutter > 0.0);
         match loaded.sessions.iter().position(|s| s.0 == kind) {
             Some(at) => {
@@ -127,7 +157,76 @@ impl Engine {
         let (_, rest) = made["rest"].try_extract_tensor::<f32>()?;
         let (red, others) = picture.split_at(w * h);
         let (green, blue) = others.split_at(w * h);
-        take([red, green, blue], w, rest[0]);
+        if let Some(take) = take.take() {
+            take([red, green, blue], w, rest[0]);
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[link(name = "d3d12")]
+    unsafe extern "system" {
+        fn D3D12CreateDevice(adapter: *mut c_void, level: u32, id: *const [u8; 16], device: *mut *mut c_void) -> i32;
+    }
+
+    /// This process's own graphics device, the one the sessions use. Losing it does not touch other programs.
+    fn device() -> *mut c_void {
+        // ID3D12Device5, 8b4f173b-2fea-4b80-8f58-4307191ab95d
+        let id = [0x3b, 0x17, 0x4f, 0x8b, 0xea, 0x2f, 0x80, 0x4b, 0x8f, 0x58, 0x43, 0x07, 0x19, 0x1a, 0xb9, 0x5d];
+        let mut device = std::ptr::null_mut();
+        assert_eq!(unsafe { D3D12CreateDevice(std::ptr::null_mut(), 0xb000, &id, &mut device) }, 0);
+        device
+    }
+
+    fn call(device: *mut c_void, method: usize) {
+        unsafe {
+            let table = *(device as *const *const extern "system" fn(*mut c_void) -> i32);
+            (*table.add(method))(device);
+        }
+    }
+    const RELEASE: usize = 2;
+    const REMOVE_DEVICE: usize = 58;
+
+    /// Needs a graphics card, and the runtime and models next to the test program.
+    #[test]
+    #[ignore]
+    fn goes_on_after_the_graphics_card_was_reset() {
+        let picture = |shift: usize| Picture::new(256, 256, move |y, lines| {
+            for line in lines {
+                for (x, v) in line.iter_mut().enumerate() {
+                    *v = f16::from_f32(((x + shift) / 16 + y / 16) as f32 % 2.0);
+                }
+            }
+        });
+        let (a, b) = (picture(0), picture(4));
+        let engine = Engine::new();
+        let make = || {
+            let mut out = Vec::new();
+            engine.between(&a, &b, 0.5, 0.0, None, |planes, _, _| out = planes[0].to_vec()).map(|_| out).map_err(|e| e.to_string())
+        };
+        let before = make().unwrap();
+
+        let lost = device();
+        call(lost, REMOVE_DEVICE);
+        call(lost, RELEASE);
+        // What the effect did until now: every picture fails.
+        for _ in 0..2 {
+            let failure = engine.0.lock().unwrap().as_mut().unwrap().run(&a, &b, 0.5, 0.0, None, &mut Some(|_: [&[f16]; 3], _, _| ())).unwrap_err();
+            assert!(is_lost(&*failure), "{failure}");
+        }
+        assert_eq!(make().unwrap(), before);
+
+        // Another part of the program holds on to the lost device: say what to do.
+        let lost = device();
+        call(lost, REMOVE_DEVICE);
+        let message = make().unwrap_err();
+        println!("held by others: {message}");
+        assert!(message.contains("restart After Effects"));
+        call(lost, RELEASE);
+        assert_eq!(make().unwrap(), before);
     }
 }
