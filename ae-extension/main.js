@@ -1262,7 +1262,7 @@ async function prepareInput(item, workFolder) {
     return cutClip(item, layer.sourceStart, layer.sourceStart + layer.outPoint - layer.inPoint, workFolder);
   }
   if (layer.kind === "ramp") {
-    const range = await evalHost(`oni_rampRange(${layer.id})`);
+    const range = await evalHost(`oni_rampRange(${state.selection.comp.id}, ${layer.id})`);
     if (state.settings.frameRate === "comp") {
       // Enough frames for the slowest part of the ramp to have a new one on every comp frame.
       const needed = Math.ceil(state.selection.comp.fps / (range.speed * layer.fps) - 0.01);
@@ -1274,8 +1274,8 @@ async function prepareInput(item, workFolder) {
   setItem(item, "rendering", `After Effects is rendering ${layer.name}…`);
   // Let the panel repaint before After Effects blocks while it renders.
   await new Promise((resolve) => setTimeout(resolve, 80));
-  const renderer = layer.project ? "oni_renderItem" : "oni_renderLayer";
-  const rendered = await evalHost(`${renderer}(${layer.id}, ${hostString(path.join(workFolder, "render"))})`);
+  const renderer = layer.project ? `oni_renderItem(${layer.id}` : `oni_renderLayer(${state.selection.comp.id}, ${layer.id}`;
+  const rendered = await evalHost(`${renderer}, ${hostString(path.join(workFolder, "render"))})`);
   return { file: rendered.file, offset: 0 };
 }
 
@@ -1325,8 +1325,8 @@ async function interpolateLayer(item, folder) {
       setItem(item, "placing", "Adding the result to the composition…");
       const hide = state.settings.hideOriginal ? "true" : "false";
       if (layer.kind === "ramp") {
-        await evalHost(`oni_placeRamp(${layer.id}, ${hostString(output)}, ${hostString(target.label)}, ${clipStart}, ${hide})`);
-      } else await evalHost(`oni_placeResult(${layer.id}, ${hostString(output)}, ${hostString(layer.kind)}, ${hostString(target.label)}, ${offset}, ${hide})`);
+        await evalHost(`oni_placeRamp(${state.selection.comp.id}, ${layer.id}, ${hostString(output)}, ${hostString(target.label)}, ${clipStart}, ${hide})`);
+      } else await evalHost(`oni_placeResult(${state.selection.comp.id}, ${layer.id}, ${hostString(output)}, ${hostString(layer.kind)}, ${hostString(target.label)}, ${offset}, ${hide})`);
     }
     setItem(item, "done");
     log(`Finished: ${output}`);
@@ -1386,6 +1386,7 @@ async function interpolate() {
       await interpolateLayer(item, folder);
     } catch (error) {
       item.error = error.message;
+      log(`${state.cancelled ? "Cancelled" : "Failed"}: ${item.layer.name}: ${error.message}`);
       item.status = state.cancelled ? "cancelled" : "failed";
       if (!state.cancelled) failures.push(`${item.layer.name}: ${error.message}`);
     }
@@ -1441,6 +1442,13 @@ function openApp() {
   childProcess.spawn(state.engine.launcher, [], { cwd: state.engine.root, detached: true, stdio: "ignore" }).unref();
 }
 
+function openLogs() {
+  const folder = path.dirname(LOG_FILE);
+  // Explorer opens Documents instead of a folder that does not exist yet.
+  try { fs.mkdirSync(folder, { recursive: true }); } catch (error) { /* Explorer shows what it can */ }
+  childProcess.spawn("explorer", [folder], { detached: true }).unref();
+}
+
 // ---------- Start ----------
 
 function start() {
@@ -1488,6 +1496,7 @@ function start() {
   $("open-folder").addEventListener("change", (event) => setSetting("openFolder", event.target.checked));
   $("browse").addEventListener("click", browseFolder);
   $("open-app").addEventListener("click", openApp);
+  $("open-logs").addEventListener("click", openLogs);
   $("reset-settings").addEventListener("click", resetPanelSettings);
   $("interpolate").addEventListener("click", interpolate);
   $("smooth-remap").addEventListener("click", (event) => addRamp(event.currentTarget, false));

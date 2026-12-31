@@ -1832,6 +1832,17 @@ def ae_job_command(job: dict[str, object], settings: dict[str, object], runtime_
     ]
 
 
+def ae_result_problem(choice: str, source: VideoInfo, result: VideoInfo) -> str:
+    """Why a finished video is not what its name says, "" when it is right."""
+    wanted = frame_rate_target(choice, source.fps)
+    if abs(result.fps - wanted) > wanted * 0.005:
+        return f"The result has {result.fps:.3f} fps instead of {wanted:.3f} fps."
+    seconds, made = source.frame_count / source.fps, result.frame_count / result.fps
+    if made < seconds - 2.5 / source.fps:  # the result ends on the last source frame
+        return f"The result is incomplete: {made:.2f} of {seconds:.2f} seconds."
+    return ""
+
+
 def run_ae_job(job_path: Path) -> int:
     """Interpolate one clip for the After Effects panel and stream the engine's progress lines."""
     job = json.loads(job_path.read_text(encoding="utf-8"))
@@ -1848,7 +1859,18 @@ def run_ae_job(job_path: Path) -> int:
     runtime_config = APP_DATA_ROOT / f"ae-runtime-config-{uuid.uuid4().hex}.json"
     runtime_config.write_text(json.dumps(config, indent=2), encoding="utf-8")
     try:
-        return subprocess.call(ae_job_command(job, settings, runtime_config), cwd=ROOT, env=engine_environment())
+        code = subprocess.call(ae_job_command(job, settings, runtime_config), cwd=ROOT, env=engine_environment())
+        if code:
+            return code
+        output = Path(job["output"])
+        result = probe_video(output)
+        problem = ae_result_problem(str(job["frame_rate"]), probe_video(Path(job["input"])), result)
+        if problem:
+            output.unlink(missing_ok=True)  # its name promises a frame rate it does not have
+            print(f"ERROR: {problem}", flush=True)
+            return 3
+        print(f"Checked: {result.fps:.3f} fps, {result.frame_count} frames", flush=True)
+        return 0
     finally:
         runtime_config.unlink(missing_ok=True)
 

@@ -45,6 +45,12 @@ function oni_itemById(id) {
     return null;
 }
 
+// The comp a job started in. The user may open another one while a long batch runs.
+function oni_compById(id) {
+    var comp = oni_itemById(id);
+    return comp instanceof CompItem ? comp : null;
+}
+
 function oni_isVideo(item) {
     return item instanceof FootageItem && item.file && item.hasVideo && !item.mainSource.isStill;
 }
@@ -91,7 +97,7 @@ function oni_selection() {
     }
     if (!comp) return oni_json({ error: "Select layers in a composition, or comps and videos in the Project panel." });
     var result = {
-        comp: { name: comp.name, fps: comp.frameRate, width: comp.width, height: comp.height },
+        comp: { id: comp.id, name: comp.name, fps: comp.frameRate, width: comp.width, height: comp.height },
         projectFolder: app.project.file ? app.project.file.parent.fsName : "",
         layers: []
     };
@@ -127,8 +133,8 @@ function oni_selection() {
 
 // The part of the source a speed-changed layer uses, in source seconds, and its slowest
 // speed (1 = normal). Holds and pauses do not count as slow.
-function oni_rampRange(layerId) {
-    var comp = oni_activeComp();
+function oni_rampRange(compId, layerId) {
+    var comp = oni_compById(compId);
     var layer = comp ? oni_layerById(comp, layerId) : null;
     if (!layer) return oni_json({ error: "The selected layer was not found." });
     var duration = layer.source.duration;
@@ -174,9 +180,10 @@ function oni_pickTemplate(outputModule) {
 
 // Render one layer, with its effects and transform, at the frame rate of its own content.
 // The render covers the layer's in/out range plus one frame so the last in-betweens exist.
-function oni_renderLayer(layerId, outputBase) {
-    var comp = oni_activeComp();
-    if (!comp) return oni_json({ error: "The composition is no longer active." });
+function oni_renderLayer(compId, layerId, outputBase) {
+    var viewed = app.project.activeItem;
+    var comp = oni_compById(compId);
+    if (!comp) return oni_json({ error: "The composition was deleted." });
     var layer = oni_layerById(comp, layerId);
     if (!layer) return oni_json({ error: "The selected layer was not found." });
     var fps = layer.source && layer.source.frameRate ? layer.source.frameRate : comp.frameRate;
@@ -200,7 +207,7 @@ function oni_renderLayer(layerId, outputBase) {
         return oni_json({ error: "After Effects could not render the layer: " + error.toString() });
     } finally {
         temp.remove();
-        comp.openInViewer(); // rendering switches the timeline to the Render Queue
+        if (viewed instanceof CompItem) viewed.openInViewer(); // rendering shows the Render Queue
     }
 }
 
@@ -257,9 +264,9 @@ function oni_rendersFolder() {
 // Put the result above the original layer with the same timing and turn the original off.
 // offset: how far before the in point the result's first frame lies (footage clips start
 // on a whole source frame). hideOriginal: turn the original layer off.
-function oni_placeResult(layerId, file, kind, label, offset, hideOriginal) {
-    var comp = oni_activeComp();
-    if (!comp) return oni_json({ error: "The composition is no longer active." });
+function oni_placeResult(compId, layerId, file, kind, label, offset, hideOriginal) {
+    var comp = oni_compById(compId);
+    if (!comp) return oni_json({ error: "The composition was deleted." });
     var layer = oni_layerById(comp, layerId);
     if (!layer) return oni_json({ error: "The original layer was not found." });
     app.beginUndoGroup("Oniflow Interpolate");
@@ -363,9 +370,9 @@ function oni_trimRemap(remap, inPoint, outPoint) {
 
 // Put an interpolated video under a copy of a speed-changed layer: its Time Remap keyframes,
 // easing, stretch, masks and effects stay. start: source time of the new file's first frame.
-function oni_placeRamp(layerId, file, label, start, hideOriginal) {
-    var comp = oni_activeComp();
-    if (!comp) return oni_json({ error: "The composition is no longer active." });
+function oni_placeRamp(compId, layerId, file, label, start, hideOriginal) {
+    var comp = oni_compById(compId);
+    if (!comp) return oni_json({ error: "The composition was deleted." });
     var layer = oni_layerById(comp, layerId);
     if (!layer) return oni_json({ error: "The original layer was not found." });
     app.beginUndoGroup("Oniflow Interpolate");

@@ -165,6 +165,10 @@ def read_video(path):
                 if not count:
                     if not frames:
                         raise EngineError(f"No picture of this video can be read, it is damaged: {path}")
+                    code = process.wait()
+                    if code:  # stopped halfway: the frames so far are not the whole video
+                        raise EngineError(f"Reading the video stopped after {frames} of {details.frames} frames "
+                                          f"(ffmpeg exit {code}).")
                     return
                 filled += count
             frames += 1

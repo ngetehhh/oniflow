@@ -825,6 +825,50 @@ class ProductTests(unittest.TestCase):
         command = anime_vfi_gui.ae_job_command({**job, "backend": "RIFE 4.25"}, settings, Path("c.json"))
         self.assertEqual(command[command.index("--backend") + 1], "rife425")
 
+    def test_after_effects_result_must_be_what_its_name_says(self):
+        def video(fps, frames):
+            return anime_vfi.VideoInfo(1920, 1080, fps, frames / fps, frames, "h264", "yuv420p", False, False)
+
+        problem, source = anime_vfi_gui.ae_result_problem, video(24000 / 1001, 48)
+        self.assertEqual(problem("480 fps", source, video(480.0, 941)), "")
+        self.assertEqual(problem("8x", source, video(192000 / 1001, 377)), "")
+        self.assertEqual(problem("2x", video(24.0, 2), video(48.0, 3)), "")
+        self.assertIn("instead of 480.000 fps", problem("480 fps", source, video(24000 / 1001, 48)))
+        self.assertIn("incomplete", problem("480 fps", source, video(480.0, 400)))
+
+    def test_after_effects_job_with_a_wrong_result_fails_and_leaves_no_file(self):
+        source = anime_vfi.VideoInfo(64, 36, 24.0, 2.0, 48, "ffv1", "yuv420p", False, False)
+        for fps, code in ((480.0, 0), (24.0, 3)):
+            with tempfile.TemporaryDirectory() as folder:
+                output, job = Path(folder) / "a_oniflow-480fps.mp4", Path(folder) / "job.json"
+                job.write_text(json.dumps({"input": "in.mkv", "output": str(output), "format": "mp4",
+                                           "frame_rate": "480 fps"}), encoding="utf-8")
+                made = anime_vfi.replace(source, fps=fps, frame_count=round(1.96 * fps))
+                with patch.object(anime_vfi_gui, "APP_DATA_ROOT", Path(folder)), patch("builtins.print"), \
+                        patch.object(anime_vfi_gui.subprocess, "call", side_effect=lambda *a, **k: output.write_bytes(b"x") * 0), \
+                        patch.object(anime_vfi_gui, "probe_video", side_effect=lambda path: made if path == output else source):
+                    self.assertEqual(anime_vfi_gui.run_ae_job(job), code)
+                self.assertEqual(output.exists(), code == 0)
+
+    def test_a_video_read_only_halfway_is_an_error(self):
+        with patch.object(sys, "path", [str(ROOT / "patches" / "GMFSS_Fortuna"), *sys.path]):
+            try:
+                import engine_video
+            except ImportError as exc:
+                self.skipTest(f"engine packages are not installed here: {exc}")
+        import io
+
+        details = engine_video.VideoDetails(0, 4, 2, 24.0, 3, False)
+        for code in (0, 1):
+            process = SimpleNamespace(stdout=io.BytesIO(bytes(4 * 2 * 3 * 2)), wait=lambda: code, kill=lambda: None)
+            with patch.object(engine_video, "video_details", return_value=details), \
+                    patch.object(engine_video.subprocess, "Popen", return_value=process):
+                if code:
+                    with self.assertRaisesRegex(engine_video.EngineError, "after 2 of 3 frames"):
+                        list(engine_video.read_video("in.mkv"))
+                else:
+                    self.assertEqual(len(list(engine_video.read_video("in.mkv"))), 2)
+
     def test_model_menu_splits_rife_versions(self):
         self.assertEqual(anime_vfi_gui.split_model_label("RIFE 4.25"), ("RIFE", "4.25"))
         self.assertEqual(anime_vfi_gui.split_model_label("GMFSS"), ("GMFSS", ""))

@@ -250,8 +250,11 @@ def build_read_buffer(user_args, read_buffer, videogen, first_frame):
         for position, frame in drawings(frames(), user_args.remove_duplicates):
             if position > 0:  # the caller already has the first frame
                 read_buffer.put((position, frame))
-    except:
-        pass
+    except MemoryError:
+        read_buffer.put(EngineError("This PC ran out of memory (RAM) while reading the video. "
+                                    "Close other programs and try again."))
+    except Exception as exc:
+        read_buffer.put(exc)  # raised in process_video: a video read halfway must not count as done
     read_buffer.put(None)
 
 def build_object_protection_mask(previous_frame, next_frame, user_args):
@@ -388,8 +391,10 @@ def process_video(user_args, videos_left=1):
     scene_cuts = 0
     if args.montage:
         lastframe = lastframe[:, left: left + w]
-    write_buffer = Queue(maxsize=500)
-    read_buffer = Queue(maxsize=500)
+    # Up to 1 GB of frames each: 500 of Full HD were 3 GB, too much next to After Effects.
+    waiting_frames = max(8, min(500, 1_000_000_000 // lastframe.nbytes))
+    write_buffer = Queue(maxsize=waiting_frames)
+    read_buffer = Queue(maxsize=waiting_frames)
     _thread.start_new_thread(build_read_buffer, (args, read_buffer, videogen, lastframe))
     # A joinable writer thread: the video must not be released while the
     # writer is still encoding the last frame (lost frames / cv2.error).
@@ -407,6 +412,8 @@ def process_video(user_args, videos_left=1):
         item = read_buffer.get()
         if item is None:
             break
+        if isinstance(item, Exception):
+            raise item
         frame_position, frame = item
         gap = frame_position - processed_frames  # more than 1 when repeats were removed
         I0, pixels0 = I1, pixels1
