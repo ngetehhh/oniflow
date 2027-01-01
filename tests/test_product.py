@@ -778,6 +778,41 @@ class ProductTests(unittest.TestCase):
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=True)
         self.assertEqual(json.loads(result.stdout), list(anime_vfi_gui.AE_EFFECT_VERSIONS))
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_panel_interpolates_a_video_at_the_size_the_comp_shows(self):
+        script = (ROOT / "ae-extension" / "host.jsx").read_text(encoding="utf-8") + """
+            function KeyframeEase(speed, influence) { this.speed = speed; this.influence = influence; }
+            function prop(value, more) {
+                return Object.assign({ value, numKeys: 0, expressionEnabled: false, valueAtTime: () => value,
+                    setValue(v) { this.value = v; } }, more);
+            }
+            function layer(scale, more) {
+                const own = { "ADBE Anchor Point": prop([1280, 720, 0]), "ADBE Scale": scale };
+                const groups = { "ADBE Transform Group": { property: (name) => own[name] },
+                    "ADBE Effect Parade": { numProperties: 0 }, "ADBE Mask Parade": { numProperties: 0 } };
+                return Object.assign({ own, groups, inPoint: 0, outPoint: 1, parent: null, threeDLayer: false,
+                    source: { width: 2560, height: 1440, pixelAspect: 1 }, property: (name) => groups[name],
+                    replaceSource(footage) { this.source = footage; } }, more);
+            }
+            const comp = { width: 1920, height: 1080, pixelAspect: 1, frameDuration: 0.1 };
+            let tested;
+            oni_compById = () => comp;
+            oni_layerById = () => tested;
+            const fit = (value) => { tested = value; const r = JSON.parse(oni_fitSize(1, 1)); return r.width ? [r.width, r.height] : r.reason; };
+            const still = (percent, more) => layer(prop([percent, percent, 100]), more);
+            const zoom = prop(null, { numKeys: 2, valueAtTime: (t) => [75 + 10 * t, 75 + 10 * t, 100] });
+            const effects = still(75);
+            effects.groups["ADBE Effect Parade"].numProperties = 1;
+            const placed = still(75);
+            oni_replaceSource(placed, { width: 1920, height: 1080 });
+            console.log(JSON.stringify([fit(still(75)), fit(still(30)), fit(still(100)), fit(layer(zoom)),
+                fit(still(75, { parent: still(120) })), fit(effects), fit(still(75, { threeDLayer: true })),
+                placed.own["ADBE Scale"].value, placed.own["ADBE Anchor Point"].value]));"""
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=True)
+        self.assertEqual(json.loads(result.stdout), [
+            [1920, 1080], [1920, 1080], "the comp shows the video at full size", [2176, 1224], [2304, 1296],
+            "the layer has effects", "the layer is 3D", [100, 100, 100], [960, 540, 0]])
+
     @unittest.skipUnless(sys.platform == "win32", "Windows updater")
     def test_patch_updater_replaces_effect_files_an_open_after_effects_uses(self):
 
@@ -1294,6 +1329,55 @@ class TensorrtTests(unittest.TestCase):
         for not_known_to_be_slow in ("", "50", "50 0.2", "0.2 50", "damaged"):
             self.assertEqual(started(56, not_known_to_be_slow), 3)
         self.assertEqual(started(56, "50 50", saved=False), 3)  # prepared once, for all later videos
+
+    def test_tensorrt_without_enough_video_memory_does_not_prepare_again(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("PyTorch is not installed")
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "tensorrt_fusion", ROOT / "patches" / "GMFSS_Fortuna" / "model" / "tensorrt_fusion.py")
+        fusion = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fusion)
+        built = []
+
+        def run(folder, before, after=None, fails=False):
+            """One program run with this much free memory; True when TensorRT was used at the end."""
+            free = [before]
+
+            def build(*_):
+                built.append(before)
+                if fails:
+                    raise RuntimeError("TensorRT could not build the network")
+                return b"network"
+
+            def engine(trt, data):
+                free[0] = before if after is None else after
+                return lambda inputs: inputs[0]
+
+            with patch.multiple(torch.cuda, synchronize=lambda: None, empty_cache=lambda: None, memory_reserved=lambda: 0,
+                                mem_get_info=lambda: (free[0], 8000), max_memory_allocated=lambda: 1000), \
+                    patch.multiple(fusion, load_tensorrt=lambda _: object(), _build=build, _Engine=engine), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                network = fusion.TensorRTFusion(torch.nn.Identity(), folder)
+                network._saved_file = lambda shapes: Path(folder) / "prepared" / "a.engine"
+                self.assertEqual(float(network(torch.ones(1))), 1)
+                return network.engine is not None
+
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertFalse(run(folder, 1100))
+            self.assertEqual(built, [])  # too little from the start: no minutes lost
+            self.assertFalse(run(folder, 2000, after=1100))
+            self.assertFalse(run(folder, 2000, after=1100))
+            self.assertTrue(run(folder, 3000))
+            self.assertEqual(built, [2000])  # kept although it did not fit at first
+        built.clear()
+        with tempfile.TemporaryDirectory() as folder:
+            for memory in (2000, 2000, 2100):
+                self.assertFalse(run(folder, memory, fails=True))
+            self.assertEqual(built, [2000])
+            self.assertTrue(run(folder, 3000))
 
     def test_engine_gets_tensorrt_only_when_on_and_complete(self):
         settings = dict(anime_vfi_gui.DEFAULT_SETTINGS)

@@ -34,6 +34,7 @@ most of all with high multipliers such as 8x. The picture stays the same.
 - The first video of every size also has to be prepared: seconds on new cards, about 4 minutes on an
   RTX 2060 SUPER. The result is saved.
 - If TensorRT cannot be used for a video, for example without enough free VRAM, Oniflow works as it does without it.
+  A size that could not be prepared is only tried again with more free VRAM.
 
 ## Upscale
 
@@ -46,6 +47,12 @@ The largest result is 8192 pixels a side.
 Select a video layer with Time Remap or Stretch in the Oniflow panel. The result keeps your keyframes and easing.
 With Match comp, Oniflow picks enough frames for the slowest part of the ramp, up to 10x.
 Reversed layers (negative stretch) and precomps are rendered by After Effects first.
+
+## Video Size in After Effects
+
+A video layer larger than its composition is interpolated at the size the composition shows, such as 2K in a 1080p
+composition at 1080p. That is faster, and the picture stays where it is. The video keeps its full size when the layer
+shows it at 100% scale, or has effects, masks, layer styles, 3D, an animated anchor point or a scale expression.
 
 ## Common Errors
 

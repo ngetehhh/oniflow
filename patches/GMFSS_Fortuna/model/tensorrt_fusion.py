@@ -206,6 +206,8 @@ class TensorRTFusion:
         saved = self._saved_file(shapes)
         expected = self.model(*inputs).float()
         torch.cuda.synchronize()
+        # Before the minutes that preparing can take: TensorRT only makes the room smaller.
+        room = self._check_room()
         start, building = time.perf_counter(), 0
         print("VFI_NOTICE loading TensorRT, this can take a minute", flush=True)
         self.trt = self.trt or load_tensorrt(self.folder)
@@ -215,21 +217,14 @@ class TensorRTFusion:
             try:
                 if not reuse:
                     print("VFI_NOTICE preparing TensorRT for this video size, only needed once", flush=True)
-                    torch.cuda.empty_cache()
                 before = time.perf_counter()
-                data = saved.read_bytes() if reuse else _build(self.trt, self.folder, self.model, shapes)
+                data = saved.read_bytes() if reuse else self._build_once(saved.with_suffix(".failed"), room, shapes)
                 if not reuse:
                     building = time.perf_counter() - before
                 engine = _Engine(self.trt, data)
                 difference = float((engine(inputs).float() - expected).abs().mean())
                 if not difference <= MAX_DIFFERENCE:  # also catches NaN
                     raise RuntimeError(f"TensorRT result is off by {difference:.4f}")
-                # The whole model has run once by now, so this is what PyTorch still needs. Without
-                # that much room the job would run out of memory because of TensorRT.
-                torch.cuda.empty_cache()
-                room = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved()
-                if room < torch.cuda.max_memory_allocated() * 1.15:
-                    raise MemoryError("not enough free video memory for this video size")
             except MemoryError:
                 raise
             except Exception:
@@ -245,9 +240,40 @@ class TensorRTFusion:
                 self._load_time_file().write_text(" ".join(f"{value:.1f}" for value in times))
             except OSError:
                 pass  # the next run goes by the usual time
+            # After saving: with more free memory another time, nothing has to be prepared again.
+            self._check_room()
             self.engine, self.shapes = engine, shapes
             print("VFI_NOTICE TensorRT is on", flush=True)
             return expected
+
+    @staticmethod
+    def _check_room():
+        """The video memory this program can use, when it is enough for the rest of the model."""
+        # The whole model has run once by now, so the peak is what PyTorch still needs. Without
+        # that much room the job would run out of memory because of TensorRT.
+        torch.cuda.empty_cache()
+        room = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved()
+        if room < torch.cuda.max_memory_allocated() * 1.15:
+            raise MemoryError("not enough free video memory for this video size")
+        return room
+
+    def _build_once(self, failed, room, shapes):
+        """Builds the network, but after a failure only again with clearly more free memory."""
+        try:
+            tried = int(failed.read_text())
+        except (OSError, ValueError):
+            tried = 0
+        if room < tried * 1.1:
+            raise MemoryError("preparing this video size failed before with as much free video memory")
+        try:
+            return _build(self.trt, self.folder, self.model, shapes)
+        except Exception:
+            try:
+                failed.parent.mkdir(exist_ok=True)
+                failed.write_text(str(room))
+            except OSError:
+                pass  # the next run tries once more
+            raise
 
     @staticmethod
     def _save(target, data):

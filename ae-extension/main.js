@@ -1241,15 +1241,22 @@ async function cutClip(item, start, end, workFolder) {
   const clipStart = firstFrame / layer.fps;
   // One extra source frame past the out point so the last in-betweens can be made.
   const duration = end - clipStart + 1 / layer.fps;
+  const filters = [];
+  if (!layer.project) {
+    // At the end of the file there is no such frame: repeat the last one, or the result would
+    // stop early and leave the end of the layer empty. "-t" drops what isn't needed.
+    filters.push("tpad=stop_mode=clone:stop=2");
+    const fit = await evalHost(`oni_fitSize(${state.selection.comp.id}, ${layer.id})`).catch((error) => ({ reason: error.message }));
+    if (fit.width) filters.push(`scale=${fit.width}:${fit.height}:flags=lanczos+accurate_rnd+full_chroma_int`);
+    log(fit.width ? `Size: ${fit.width}x${fit.height}, as shown in the composition` : `Size: as the video, ${fit.reason}`);
+  }
   await run(state.engine.ffmpeg, [
     "-v", "error", "-y",
     // Half a frame early, so the seek can't skip the first frame on rounding.
     "-ss", Math.max(0, (firstFrame - 0.5) / layer.fps).toFixed(6), "-i", layer.file,
     "-t", (duration + 0.5 / layer.fps).toFixed(6),
     "-map", "0:V:0", "-an", "-sn", "-dn", // V: not the cover art of a downloaded video
-    // At the end of the file there is no such frame: repeat the last one, or the result would
-    // stop early and leave the end of the layer empty. "-t" drops what isn't needed.
-    ...(layer.project ? [] : ["-vf", "tpad=stop_mode=clone:stop=2"]),
+    ...(filters.length ? ["-vf", filters.join(",")] : []),
     "-c:v", "ffv1", "-level", "3",
     clip,
   ]);

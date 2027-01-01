@@ -168,6 +168,87 @@ function oni_rampRange(compId, layerId) {
     return oni_json({ start: Math.max(0, low), end: Math.min(duration, high), speed: slowest || 1 });
 }
 
+// The size a video is interpolated at: what its layer shows in the comp, so 2K in a 1080p comp does
+// not cost 2K time. Never below the comp's own size or the layer's largest scale, so no visible
+// detail is lost. Without width the video keeps its size, reason says why.
+function oni_fitSize(compId, layerId) {
+    var comp = oni_compById(compId);
+    var layer = comp ? oni_layerById(comp, layerId) : null;
+    if (!layer) return oni_json({ error: "The selected layer was not found." });
+    var source = layer.source;
+    var transform = layer.property("ADBE Transform Group");
+    var anchor = transform.property("ADBE Anchor Point"), scale = transform.property("ADBE Scale");
+    var styles = layer.property("ADBE Layer Styles");
+    // These are measured in pixels of the video and would change with its size.
+    if (layer.property("ADBE Effect Parade").numProperties) return oni_json({ reason: "the layer has effects" });
+    if (layer.property("ADBE Mask Parade").numProperties) return oni_json({ reason: "the layer has masks" });
+    if (styles && styles.canSetEnabled && styles.enabled) return oni_json({ reason: "the layer has layer styles" });
+    if (anchor.numKeys || anchor.expressionEnabled) return oni_json({ reason: "the anchor point is animated" });
+    if (scale.expressionEnabled) return oni_json({ reason: "the scale has an expression" });
+    if (source.pixelAspect !== 1 || comp.pixelAspect !== 1) return oni_json({ reason: "the pixels are not square" });
+    var shown = 1;
+    for (var at = layer; at; at = at.parent) {
+        if (at.threeDLayer) return oni_json({ reason: "the layer is 3D" });
+        var size = at.property("ADBE Transform Group").property("ADBE Scale");
+        var moves = size.numKeys || size.expressionEnabled;
+        var frames = moves ? Math.ceil((layer.outPoint - layer.inPoint) / comp.frameDuration) : 0;
+        var largest = 0;
+        for (var f = 0; f <= frames; f++) {
+            var value = size.valueAtTime(layer.inPoint + f * comp.frameDuration, false);
+            largest = Math.max(largest, Math.abs(value[0]), Math.abs(value[1]));
+        }
+        shown *= largest / 100;
+    }
+    var part = Math.max(shown, comp.width / source.width, comp.height / source.height);
+    if (part > 0.98) return oni_json({ reason: "the comp shows the video at full size" });
+    return oni_json({
+        width: 2 * Math.ceil(source.width * part / 2 - 0.001),
+        height: 2 * Math.ceil(source.height * part / 2 - 0.001)
+    });
+}
+
+// Put footage under a layer. When it is smaller than the video before (oni_fitSize), the anchor
+// point and scale follow, so the picture stays where it is and as large as it is.
+function oni_replaceSource(layer, footage) {
+    var ratio = [layer.source.width / footage.width, layer.source.height / footage.height];
+    if (ratio[0] === 1 && ratio[1] === 1) {
+        layer.replaceSource(footage, false);
+        return;
+    }
+    var transform = layer.property("ADBE Transform Group");
+    var anchor = transform.property("ADBE Anchor Point"), scale = transform.property("ADBE Scale");
+    var point = anchor.value;
+    var larger = function (value) {
+        var result = [value[0] * ratio[0], value[1] * ratio[1]];
+        if (value.length > 2) result.push(value[2]);
+        return result;
+    };
+    var faster = function (eases) {
+        var result = [];
+        for (var d = 0; d < eases.length; d++) {
+            result.push(new KeyframeEase(eases[d].speed * (d < 2 ? ratio[d] : 1), eases[d].influence));
+        }
+        return result;
+    };
+    var keys = [], still = scale.numKeys ? null : scale.value;
+    for (var k = 1; k <= scale.numKeys; k++) {
+        keys.push({
+            value: scale.keyValue(k), into: scale.keyInTemporalEase(k), out: scale.keyOutTemporalEase(k),
+            inType: scale.keyInInterpolationType(k), outType: scale.keyOutInterpolationType(k)
+        });
+    }
+    layer.replaceSource(footage, false);
+    anchor.setValue([point[0] / ratio[0], point[1] / ratio[1], point[2] || 0]);
+    if (still) scale.setValue(larger(still));
+    for (k = 1; k <= keys.length; k++) scale.setValueAtKey(k, larger(keys[k - 1].value));
+    // After all values: the speed of an eased keyframe is in percent per second.
+    for (k = 1; k <= keys.length; k++) {
+        var key = keys[k - 1];
+        scale.setTemporalEaseAtKey(k, faster(key.into), faster(key.out));
+        scale.setInterpolationTypeAtKey(k, key.inType, key.outType);
+    }
+}
+
 function oni_pickTemplate(outputModule) {
     var wanted = ["Lossless", "High Quality"];
     for (var w = 0; w < wanted.length; w++) {
@@ -277,7 +358,7 @@ function oni_placeResult(compId, layerId, file, kind, label, offset, hideOrigina
         if (kind === "footage") {
             // A duplicate keeps the layer's transform, masks and effects; only the footage changes.
             result = layer.duplicate();
-            result.replaceSource(footage, false);
+            oni_replaceSource(result, footage);
         } else {
             result = comp.layers.add(footage);
             result.moveBefore(layer);
@@ -390,9 +471,9 @@ function oni_placeRamp(compId, layerId, file, label, start, hideOriginal) {
             for (var k = 1; start > 0 && k <= remap.numKeys; k++) {
                 remap.setValueAtKey(k, Math.max(0, remap.keyValue(k) - start));
             }
-            result.replaceSource(footage, false);
+            oni_replaceSource(result, footage);
         } else {
-            result.replaceSource(footage, false);
+            oni_replaceSource(result, footage);
             result.startTime = layer.startTime + start * layer.stretch / 100;
         }
         result.inPoint = inPoint;
