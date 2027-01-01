@@ -1,148 +1,153 @@
 {
-    "latest_version": "0.9.41-beta",
-    "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Setup-0.9.41-beta.exe",
-    "sha256": "4BB718F8AB6C178706F99424C705D75AB84AEFEE40BA1D7F709371AFAB006C64",
-    "release_notes": "Interpolating in After Effects now follows the composition's size: a 2K video scaled down in a 1080p composition is interpolated at 1080p. Fixed: with too little graphics memory, TensorRT could cost minutes in every render; pinning Oniflow to the taskbar pinned Python. The update is under 1 MB from 0.9.31 or newer, 7 MB from 0.9.30, from older versions 37 to 208 MB. On 0.9.26 or older, keep Settings open until the updater starts.",
+    "latest_version": "0.9.42-beta",
+    "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Setup-0.9.42-beta.exe",
+    "sha256": "3096CA3755DCF73FF4FE1E7AE3EDB8E601CC7CE2BBE01DAC8E98EC2F50BFC6DC",
+    "release_notes": "New in Settings > Application: OniCaption, automatic captions in After Effects (NVIDIA GTX 16 / RTX, separate download of 5 GB). Videos too large for the graphics card's memory, such as 4K on an 8 GB card, are now interpolated at half size and enlarged instead of failing. Tall videos in a wide composition are interpolated at the size they are shown. The update is under 1 MB from 0.9.31 or newer, 7 MB from 0.9.30, from older versions 38 to 208 MB. On 0.9.26 or older, keep Settings open until the updater starts.",
     "patch": {
-        "from_version": "0.9.40-beta",
-        "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.40-beta-to-0.9.41-beta.zip",
-        "sha256": "53C5DF69CD54509E390DCA45AA83190986C7C534FA58B985B0E8BE72DD9D6139"
+        "from_version": "0.9.41-beta",
+        "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.41-beta-to-0.9.42-beta.zip",
+        "sha256": "BA9C44D6072551BA61DEFA30D0CE80AB06AEFD8D5AB13842B7C431D393131688"
     },
     "patches": [
         {
+            "from_version": "0.9.41-beta",
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.41-beta-to-0.9.42-beta.zip",
+            "sha256": "BA9C44D6072551BA61DEFA30D0CE80AB06AEFD8D5AB13842B7C431D393131688"
+        },
+        {
             "from_version": "0.9.40-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.40-beta-to-0.9.41-beta.zip",
-            "sha256": "53C5DF69CD54509E390DCA45AA83190986C7C534FA58B985B0E8BE72DD9D6139"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.40-beta-to-0.9.42-beta.zip",
+            "sha256": "40D090BA425EF2A35A1CB82518827A9A62A09068A117FCA4B8479AD90A011BB5"
         },
         {
             "from_version": "0.9.39-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.39-beta-to-0.9.41-beta.zip",
-            "sha256": "F6DF27E0017A5AFA33B9B905B01330C0CF4D9816E9A20EB85E3E21A0EE65E726"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.39-beta-to-0.9.42-beta.zip",
+            "sha256": "2550326C9FF69B32035B12F08E8BB27F3CEE5314000EE740646753758C491688"
         },
         {
             "from_version": "0.9.38-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.38-beta-to-0.9.41-beta.zip",
-            "sha256": "F6DF27E0017A5AFA33B9B905B01330C0CF4D9816E9A20EB85E3E21A0EE65E726"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.38-beta-to-0.9.42-beta.zip",
+            "sha256": "2550326C9FF69B32035B12F08E8BB27F3CEE5314000EE740646753758C491688"
         },
         {
             "from_version": "0.9.37-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.37-beta-to-0.9.41-beta.zip",
-            "sha256": "0F51F0680B276845F3A3F92F395C8F220C807ECD876385F07C88172FD8122607"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.37-beta-to-0.9.42-beta.zip",
+            "sha256": "B55193422DE2244308EFB57529638DE057AC12C840B641018C31D23E5CF31080"
         },
         {
             "from_version": "0.9.36-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.36-beta-to-0.9.41-beta.zip",
-            "sha256": "0F51F0680B276845F3A3F92F395C8F220C807ECD876385F07C88172FD8122607"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.36-beta-to-0.9.42-beta.zip",
+            "sha256": "B55193422DE2244308EFB57529638DE057AC12C840B641018C31D23E5CF31080"
         },
         {
             "from_version": "0.9.35-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.35-beta-to-0.9.41-beta.zip",
-            "sha256": "0F51F0680B276845F3A3F92F395C8F220C807ECD876385F07C88172FD8122607"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.35-beta-to-0.9.42-beta.zip",
+            "sha256": "B55193422DE2244308EFB57529638DE057AC12C840B641018C31D23E5CF31080"
         },
         {
             "from_version": "0.9.34-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.34-beta-to-0.9.41-beta.zip",
-            "sha256": "0F51F0680B276845F3A3F92F395C8F220C807ECD876385F07C88172FD8122607"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.34-beta-to-0.9.42-beta.zip",
+            "sha256": "B55193422DE2244308EFB57529638DE057AC12C840B641018C31D23E5CF31080"
         },
         {
             "from_version": "0.9.33-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.33-beta-to-0.9.41-beta.zip",
-            "sha256": "0F51F0680B276845F3A3F92F395C8F220C807ECD876385F07C88172FD8122607"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.33-beta-to-0.9.42-beta.zip",
+            "sha256": "B55193422DE2244308EFB57529638DE057AC12C840B641018C31D23E5CF31080"
         },
         {
             "from_version": "0.9.32-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.32-beta-to-0.9.41-beta.zip",
-            "sha256": "0F51F0680B276845F3A3F92F395C8F220C807ECD876385F07C88172FD8122607"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.32-beta-to-0.9.42-beta.zip",
+            "sha256": "B55193422DE2244308EFB57529638DE057AC12C840B641018C31D23E5CF31080"
         },
         {
             "from_version": "0.9.31-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.31-beta-to-0.9.41-beta.zip",
-            "sha256": "AF060E87E2131E9531B9E761A17CA1233B580BFD48DEC9BD274F6EC5CD2DBFF0"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.31-beta-to-0.9.42-beta.zip",
+            "sha256": "A0279AA7F2A2DBAB30D2DB211AC9920BB2BD55CE83E32548944A5BC3C7B77DCA"
         },
         {
             "from_version": "0.9.30-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.30-beta-to-0.9.41-beta.zip",
-            "sha256": "5A87961DFE0E0AC427B0257E9A69C311FFD694A9A9B2DC99F49AB9192F0551E5"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.30-beta-to-0.9.42-beta.zip",
+            "sha256": "03179728264DA244F36E35D6DD3C144D919E6FEDA8212E8C85E9B29B5A5F7CD9"
         },
         {
             "from_version": "0.9.29-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.29-beta-to-0.9.41-beta.zip",
-            "sha256": "83BCD859312E48D38971001BB5A1BD63BD0A99771004636C0542EC38B9181F27"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.29-beta-to-0.9.42-beta.zip",
+            "sha256": "FD45A0128C162FEE80AF84D947A127E4B82E2E13B9E940F10754CDFCC9D7268F"
         },
         {
             "from_version": "0.9.28-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.28-beta-to-0.9.41-beta.zip",
-            "sha256": "8CFB7DFCCDD4F057C398318B540EFD7C950B950CC6151A3A9ECC81AF80B5C4D8"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.28-beta-to-0.9.42-beta.zip",
+            "sha256": "47D8EC3813130F84806FFFD8A5A9E2541193A03360DA4A90481604C35209D91F"
         },
         {
             "from_version": "0.9.27-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.27-beta-to-0.9.41-beta.zip",
-            "sha256": "F781BD3744B7F853ED05D28F1DA20C705CC1C521875603938C1042F8412E104E"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.27-beta-to-0.9.42-beta.zip",
+            "sha256": "BAF23FBB3FE801246E8E560F2915A21DFCB346237657BB99070AB61BC7FBEB63"
         },
         {
             "from_version": "0.9.26-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.26-beta-to-0.9.41-beta.zip",
-            "sha256": "E07E49F30EC813B86F3D5F25550F137391B0C8F3C254F319B54D96721E21EAA0"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.26-beta-to-0.9.42-beta.zip",
+            "sha256": "22F3515ED72083FF2DCE2D1BC96D36373BC67B1052CF90DA84243E7EB0E54B51"
         },
         {
             "from_version": "0.9.25-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.25-beta-to-0.9.41-beta.zip",
-            "sha256": "93C45CE33FA262F1AE3CED1C3C4C81883AA1778CB83FCCC52C2EA1A0FAA685E5"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.25-beta-to-0.9.42-beta.zip",
+            "sha256": "0A878370BAC0D9A64E2FD4049361803714BD909B58B43D483C7C715A2F3F7567"
         },
         {
             "from_version": "0.9.24-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.24-beta-to-0.9.41-beta.zip",
-            "sha256": "93C45CE33FA262F1AE3CED1C3C4C81883AA1778CB83FCCC52C2EA1A0FAA685E5"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.24-beta-to-0.9.42-beta.zip",
+            "sha256": "0A878370BAC0D9A64E2FD4049361803714BD909B58B43D483C7C715A2F3F7567"
         },
         {
             "from_version": "0.9.23-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.23-beta-to-0.9.41-beta.zip",
-            "sha256": "93C45CE33FA262F1AE3CED1C3C4C81883AA1778CB83FCCC52C2EA1A0FAA685E5"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.23-beta-to-0.9.42-beta.zip",
+            "sha256": "0A878370BAC0D9A64E2FD4049361803714BD909B58B43D483C7C715A2F3F7567"
         },
         {
             "from_version": "0.9.22-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.22-beta-to-0.9.41-beta.zip",
-            "sha256": "93C45CE33FA262F1AE3CED1C3C4C81883AA1778CB83FCCC52C2EA1A0FAA685E5"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.22-beta-to-0.9.42-beta.zip",
+            "sha256": "0A878370BAC0D9A64E2FD4049361803714BD909B58B43D483C7C715A2F3F7567"
         },
         {
             "from_version": "0.9.21-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.21-beta-to-0.9.41-beta.zip",
-            "sha256": "93C45CE33FA262F1AE3CED1C3C4C81883AA1778CB83FCCC52C2EA1A0FAA685E5"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.21-beta-to-0.9.42-beta.zip",
+            "sha256": "0A878370BAC0D9A64E2FD4049361803714BD909B58B43D483C7C715A2F3F7567"
         },
         {
             "from_version": "0.9.20-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.20-beta-to-0.9.41-beta.zip",
-            "sha256": "93C45CE33FA262F1AE3CED1C3C4C81883AA1778CB83FCCC52C2EA1A0FAA685E5"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.20-beta-to-0.9.42-beta.zip",
+            "sha256": "0A878370BAC0D9A64E2FD4049361803714BD909B58B43D483C7C715A2F3F7567"
         },
         {
             "from_version": "0.9.19-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.19-beta-to-0.9.41-beta.zip",
-            "sha256": "06D40464D75AE5879706349BE6A4B017C812C0F3678D67E982B171E42EF3C3B8"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.19-beta-to-0.9.42-beta.zip",
+            "sha256": "A08E907A8462A4879C634224FDB0A0833DD8E2594D27DB64D727CD84F3CF856D"
         },
         {
             "from_version": "0.9.18-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.18-beta-to-0.9.41-beta.zip",
-            "sha256": "06D40464D75AE5879706349BE6A4B017C812C0F3678D67E982B171E42EF3C3B8"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.18-beta-to-0.9.42-beta.zip",
+            "sha256": "A08E907A8462A4879C634224FDB0A0833DD8E2594D27DB64D727CD84F3CF856D"
         },
         {
             "from_version": "0.9.17-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.17-beta-to-0.9.41-beta.zip",
-            "sha256": "06D40464D75AE5879706349BE6A4B017C812C0F3678D67E982B171E42EF3C3B8"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.17-beta-to-0.9.42-beta.zip",
+            "sha256": "A08E907A8462A4879C634224FDB0A0833DD8E2594D27DB64D727CD84F3CF856D"
         },
         {
             "from_version": "0.9.16-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.16-beta-to-0.9.41-beta.zip",
-            "sha256": "06D40464D75AE5879706349BE6A4B017C812C0F3678D67E982B171E42EF3C3B8"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.16-beta-to-0.9.42-beta.zip",
+            "sha256": "A08E907A8462A4879C634224FDB0A0833DD8E2594D27DB64D727CD84F3CF856D"
         },
         {
             "from_version": "0.9.15-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.15-beta-to-0.9.41-beta.zip",
-            "sha256": "06D40464D75AE5879706349BE6A4B017C812C0F3678D67E982B171E42EF3C3B8"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.15-beta-to-0.9.42-beta.zip",
+            "sha256": "A08E907A8462A4879C634224FDB0A0833DD8E2594D27DB64D727CD84F3CF856D"
         },
         {
             "from_version": "0.9.14-beta",
-            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.41-beta/Oniflow-Patch-0.9.14-beta-to-0.9.41-beta.zip",
-            "sha256": "0DBD9C5148BAED6BCAFFAFEF762600E59AA2DC3F09E26A029E5BA742B99B3960"
+            "download_url": "https://github.com/ngetehhh/oniflow/releases/download/v0.9.42-beta/Oniflow-Patch-0.9.14-beta-to-0.9.42-beta.zip",
+            "sha256": "C628362B22537D0A6F4AC977A996B77443D9D3EB75DF39C118ECF23AE1FAC426"
         }
     ]
 }
