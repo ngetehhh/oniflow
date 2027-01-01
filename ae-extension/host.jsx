@@ -169,8 +169,8 @@ function oni_rampRange(compId, layerId) {
 }
 
 // The size a video is interpolated at: what its layer shows in the comp, so 2K in a 1080p comp does
-// not cost 2K time. Never below the comp's own size or the layer's largest scale, so no visible
-// detail is lost. Without width the video keeps its size, reason says why.
+// not cost 2K time. Never below the size that just fits in the comp or the layer's largest scale,
+// so no visible detail is lost. Without width the video keeps its size, reason says why.
 function oni_fitSize(compId, layerId) {
     var comp = oni_compById(compId);
     var layer = comp ? oni_layerById(comp, layerId) : null;
@@ -199,7 +199,7 @@ function oni_fitSize(compId, layerId) {
         }
         shown *= largest / 100;
     }
-    var part = Math.max(shown, comp.width / source.width, comp.height / source.height);
+    var part = Math.max(shown, Math.min(comp.width / source.width, comp.height / source.height));
     if (part > 0.98) return oni_json({ reason: "the comp shows the video at full size" });
     return oni_json({
         width: 2 * Math.ceil(source.width * part / 2 - 0.001),

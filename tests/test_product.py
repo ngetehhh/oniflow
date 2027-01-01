@@ -850,11 +850,12 @@ class ProductTests(unittest.TestCase):
             oni_replaceSource(placed, { width: 1920, height: 1080 });
             console.log(JSON.stringify([fit(still(75)), fit(still(30)), fit(still(100)), fit(layer(zoom)),
                 fit(still(75, { parent: still(120) })), fit(effects), fit(still(75, { threeDLayer: true })),
+                ...[28.125, 88.9].map((percent) => fit(still(percent, { source: { width: 2160, height: 3840, pixelAspect: 1 } }))),
                 placed.own["ADBE Scale"].value, placed.own["ADBE Anchor Point"].value]));"""
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=True)
         self.assertEqual(json.loads(result.stdout), [
             [1920, 1080], [1920, 1080], "the comp shows the video at full size", [2176, 1224], [2304, 1296],
-            "the layer has effects", "the layer is 3D", [100, 100, 100], [960, 540, 0]])
+            "the layer has effects", "the layer is 3D", [608, 1080], [1922, 3414], [100, 100, 100], [960, 540, 0]])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows updater")
     def test_patch_updater_replaces_effect_files_an_open_after_effects_uses(self):
