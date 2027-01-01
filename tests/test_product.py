@@ -5,6 +5,7 @@ import io
 import shutil
 import struct
 import subprocess
+import tarfile
 import tempfile
 import unittest
 import os
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import anime_vfi
 import anime_vfi_gui
+import onicaption
 import activation_server
 import release_audit
 import offline_license
@@ -1482,6 +1484,255 @@ class DiscordActivityTests(unittest.TestCase):
 def frame(kind, message):
     data = json.dumps(message).encode()
     return struct.pack("<II", kind, len(data)) + data
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
+class OnicaptionTests(unittest.TestCase):
+    BODY = os.urandom(700_000)
+
+    def setUp(self):
+        import http.server
+        import threading
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "user").mkdir()
+        self.served, self.asked, self.drops = {}, [], 0
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                first = int(self.headers["Range"].removeprefix("bytes=").split("-")[0])
+                test.asked.append((self.path, first))
+                part = test.served[self.path][first:]
+                self.send_response(206)
+                self.send_header("Content-Length", str(len(part)))
+                self.end_headers()
+                if test.drops:
+                    test.drops -= 1
+                    part = part[:100_000]
+                self.wfile.write(part)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.address = f"http://127.0.0.1:{server.server_port}"
+        llama = io.BytesIO()
+        with zipfile.ZipFile(llama, "w") as package:
+            package.writestr("llama-server.exe", "server")
+        wheel = io.BytesIO()
+        with zipfile.ZipFile(wheel, "w") as package:
+            package.writestr("tool/__init__.py", "")
+            package.writestr("tool-1.data/platlib/extra.py", "")
+            package.writestr("tool-1.data/scripts/tool.exe", "")
+        source = io.BytesIO()
+        with tarfile.open(fileobj=source, mode="w:gz") as tar:
+            for name in ("old-1/setup.py", "old-1/LICENSE", "old-1/src/old/__init__.py"):
+                tar.addfile(tarfile.TarInfo(name))
+        big = self.file("models/a/model.bin", self.BODY)
+        server_zip = self.file("llama/", llama.getvalue())
+        packages = tuple(
+            onicaption.Package(file.url, file.size, file.sha256, inside) for file, inside in
+            ((self.file("tool.whl", wheel.getvalue()), ""), (self.file("old.tar.gz", source.getvalue()), "src/old")))
+        files = {
+            "base": (big, self.file("torch/model.pt", b"timing")),
+            "translate": (self.file("models/b/b.gguf", b"b"), server_zip),
+            "lyrics": (self.file("models/c/c.gguf", b"c"), server_zip),
+        }
+        for patcher in (
+            patch.multiple(onicaption, FILES=files, PACKAGES=packages),
+            patch.dict(os.environ, {"USERPROFILE": str(self.root / "user")}),
+            patch.object(onicaption.subprocess, "run", return_value=SimpleNamespace(returncode=0, stderr="")),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name in ("TORCH_HOME", "XDG_CACHE_HOME"):
+            os.environ.pop(name, None)
+        self.home = self.root / "user" / ".katapas"
+
+    def file(self, place, body):
+        name = f"/{len(self.served)}-{place.strip('/').replace('/', '-')}"
+        self.served[name] = body
+        return onicaption.File(place, self.address + name, len(body), hashlib.sha256(body).hexdigest())
+
+    def install(self, part="base", stop_at=None):
+        import threading
+        import urllib.request
+
+        cancelled, seen = threading.Event(), []
+
+        def progress(done, total, stage):
+            seen.append((done, total))
+            if stop_at is not None and done >= stop_at:
+                cancelled.set()
+
+        with patch.object(cancelled, "wait", side_effect=lambda seconds: cancelled.is_set()):
+            onicaption.install(part, lambda request: urllib.request.urlopen(request, timeout=10), progress, cancelled,
+                               self.root / "Oniflow" / "runtime", ROOT / "assets" / "python-venv.exe")
+        return seen
+
+    def test_download_goes_on_after_cancel_and_dropped_connection(self):
+        with self.assertRaises(onicaption.Cancelled):
+            self.install(stop_at=300_000)
+        self.assertFalse(onicaption.ready("base"))
+        self.assertTrue(onicaption.removable("base"))
+        kept = (self.home / "models" / "a" / "model.bin.part").stat().st_size
+        self.assertGreater(kept, 0)
+        self.drops, self.asked[:] = 1, []
+        seen = self.install()
+        self.assertEqual([first for name, first in self.asked if "model.bin" in name], [kept, kept + 100_000])
+        self.assertEqual(seen[-1][0], seen[-1][1])
+        self.assertEqual((self.home / "models" / "a" / "model.bin").read_bytes(), self.BODY)
+        self.assertTrue(onicaption.ready("base"))
+        self.assertFalse((self.home / "downloads").exists())
+        self.asked.clear()
+        self.install()
+        self.assertEqual(self.asked, [])  # already there
+
+    def test_damaged_download_is_not_used(self):
+        name = next(name for name in self.served if "model.bin" in name)
+        self.served[name] = bytes(len(self.BODY))
+        with self.assertRaisesRegex(ValueError, "damaged"):
+            self.install()
+        self.assertEqual([p.name for p in (self.home / "models" / "a").iterdir()], [])
+
+    def test_too_little_space_stops_before_the_download(self):
+        with patch.object(onicaption.shutil, "disk_usage", return_value=SimpleNamespace(free=10**6)), \
+                self.assertRaisesRegex(OSError, "not enough space"):
+            self.install()
+        self.assertEqual(self.asked, [])
+
+    def test_files_of_the_user_are_neither_replaced_nor_deleted(self):
+        (self.home / "models" / "a").mkdir(parents=True)
+        model = self.home / "models" / "a" / "model.bin"
+        model.write_bytes(bytes(len(self.BODY)))  # same size: used as it is
+        python = self.home / "venv" / "Scripts" / "python.exe"
+        python.parent.mkdir(parents=True)
+        python.write_text("mine")
+        self.install()
+        self.assertTrue(onicaption.ready("base"))
+        self.assertFalse(onicaption.reconnect(self.root / "moved"))
+        onicaption.remove("base")
+        self.assertEqual(model.read_bytes(), bytes(len(self.BODY)))
+        self.assertEqual(python.read_text(), "mine")
+        model.write_bytes(b"another model")
+        with self.assertRaisesRegex(OSError, "not from Oniflow"):
+            self.install()
+        self.assertEqual(model.read_bytes(), b"another model")
+
+    def test_remove_keeps_transcripts_and_what_another_part_uses(self):
+        transcript = self.home / "transcripts" / "song.json"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("words")
+        for part in onicaption.FILES:
+            self.install(part)
+        self.assertEqual(len([name for name, _ in self.asked if "llama" in name]), 1)
+        onicaption.remove("translate")
+        self.assertTrue(onicaption.ready("lyrics"))
+        self.assertFalse(onicaption.removable("translate"))
+        onicaption.remove("lyrics")
+        onicaption.remove("base")
+        self.assertEqual(transcript.read_text(), "words")
+        left = {path.name for path in self.home.iterdir()}
+        self.assertEqual(left, {"transcripts", "oniflow.json", "oniflow.lock"})
+        self.assertFalse(any(map(onicaption.removable, onicaption.FILES)))
+
+    def test_models_can_be_kept_in_another_folder(self):
+        other = self.root / "other drive"
+        other.mkdir()
+        onicaption.use_folder(other)
+        self.install()
+        real = other / onicaption.MODELS_NAME
+        self.assertTrue((real / "a" / "model.bin").is_file())
+        self.assertEqual((self.home / "models" / "a" / "model.bin").read_bytes(), self.BODY)
+        self.assertEqual(onicaption.models_folder(), real)
+        self.assertFalse(onicaption.can_choose_folder())
+        with self.assertRaises(OSError):
+            onicaption.use_folder(None)
+        real.rename(other / "gone")  # like a drive that is not there
+        self.assertFalse(onicaption.ready("base"))
+        with self.assertRaisesRegex(OSError, "cannot be reached"):
+            self.install()
+        (other / "gone").rename(real)
+        onicaption.remove("base")
+        self.assertFalse(os.path.lexists(self.home / "models"))
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertIn("drive of this PC", onicaption.check_folder(Path("//server/share")))
+
+    def test_python_follows_oniflow_when_it_moves(self):
+        self.install()
+        venv = self.home / "venv"
+        packages = venv / "Lib" / "site-packages"
+        for name in ("tool/__init__.py", "extra.py", "old/__init__.py", "old/LICENSE"):
+            self.assertTrue((packages / name).is_file(), name)
+        self.assertFalse((packages / "tool-1.data").exists())
+        self.assertIn("sys.base_prefix", (packages / "oniflow.pth").read_text())
+        self.assertFalse(onicaption.reconnect(self.root / "Oniflow" / "runtime"))
+        self.assertTrue(onicaption.reconnect(self.root / "moved é"))
+        self.assertIn(f"home = {self.root / 'moved é'}\n", (venv / "pyvenv.cfg").read_text(encoding="utf-8"))
+        with patch.object(onicaption, "PYTHON_KEY", "newer packages"):
+            self.assertFalse(onicaption.ready("base"))
+            self.assertEqual(onicaption.missing("base"), list(onicaption.PACKAGES))
+
+    def test_a_package_cannot_write_outside_its_folder(self):
+        bad = self.root / "bad.whl"
+        with zipfile.ZipFile(bad, "w") as package:
+            package.writestr("../outside.py", "")
+        with self.assertRaisesRegex(ValueError, "unsafe"):
+            onicaption._unpack(bad, self.root / "packages")
+        self.assertFalse((self.root / "outside.py").exists())
+
+    def test_only_cards_that_can_run_it(self):
+        with patch.object(onicaption, "_read_torch", return_value=onicaption.TORCH):
+            for capability, answer in (("", "NVIDIA"), ("6.1", "not tried"), ("7.5", ""), ("12.0", "")):
+                reason = onicaption.unsupported("Card", capability, ROOT)
+                self.assertTrue(answer in reason if answer else not reason, reason)
+        with patch.object(onicaption, "_read_torch", return_value="2.8.0+cu126"):
+            self.assertIn("Setup", onicaption.unsupported("Card", "8.9", ROOT))
+
+    def test_panel_is_installed_and_removed_without_its_engine(self):
+        with patch.dict(os.environ, {"APPDATA": str(self.root)}), \
+                patch.object(anime_vfi_gui, "_allow_unsigned_cep_panels") as allow:
+            target = anime_vfi_gui.install_onicaption()
+            self.assertTrue((target / "engine" / "transcribe.py").is_file())
+            allow.assert_called_once()
+            self.assertEqual(anime_vfi_gui.ae_extension_installed_version(anime_vfi_gui.ONICAPTION_ID),
+                             anime_vfi_gui.APP_VERSION)
+            self.home.mkdir()
+            anime_vfi_gui.remove_onicaption()
+            self.assertFalse(anime_vfi_gui.onicaption_installed())
+            self.assertTrue(self.home.is_dir())
+            # A panel put there by hand is not renewed.
+            (target / "CSXS").mkdir(parents=True)
+            (target / "CSXS" / "manifest.xml").write_text("mine")
+            anime_vfi_gui.AnimeVfiPro._refresh_onicaption(MagicMock())
+            self.assertEqual((target / "CSXS" / "manifest.xml").read_text(), "mine")
+
+
+class OnicaptionContractTests(unittest.TestCase):
+    def test_panel_finds_what_is_downloaded(self):
+        source = ROOT / "onicaption-extension"
+        code = "".join(path.read_text(encoding="utf-8") for path in (source / "engine").glob("*.py"))
+        for file in (file for files in onicaption.FILES.values() for file in files):
+            for name in file.place.strip("/").split("/")[:2] if "large-v3" in file.place else file.place.strip("/").split("/"):
+                if not file.place.startswith("torch/"):
+                    self.assertIn(f'"{name}"', code)
+            self.assertRegex(file.sha256, "^[0-9a-f]{64}$")
+            if "huggingface.co" in file.url:
+                self.assertRegex(file.url, "/resolve/[0-9a-f]{40}/")  # one version, whatever its maker changes
+        panel = (source / "panel" / "main.js").read_text(encoding="utf-8")
+        self.assertIn('path.join(HOME, "venv", "Scripts", "python.exe")', panel)
+        manifest = (source / "CSXS" / "manifest.xml").read_text(encoding="utf-8")
+        self.assertIn(f'ExtensionBundleId="{anime_vfi_gui.ONICAPTION_ID}"', manifest)
+        self.assertFalse(list(source.rglob("__pycache__")))
+
+    def test_model_without_permission_is_not_downloaded(self):
+        self.assertNotIn("HyperACE", "".join(file.url for files in onicaption.FILES.values() for file in files))
 
 
 if __name__ == "__main__":

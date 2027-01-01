@@ -224,6 +224,7 @@ Copy-Item -Force (Join-Path $Root "anime_vfi.py") (Join-Path $ReleaseRoot "anime
 Copy-Item -Force (Join-Path $Root "anime_vfi_gui.py") (Join-Path $ReleaseRoot "anime_vfi_gui.py")
 Copy-Item -Force (Join-Path $Root "offline_license.py") (Join-Path $ReleaseRoot "offline_license.py")
 Copy-Item -Force (Join-Path $Root "runtime_security.py") (Join-Path $ReleaseRoot "runtime_security.py")
+Copy-Item -Force (Join-Path $Root "onicaption.py") (Join-Path $ReleaseRoot "onicaption.py")
 Copy-Item -Force (Join-Path $Root "config.json") (Join-Path $ReleaseRoot "config.json")
 Copy-Item -Force (Join-Path $Root "activation_config.json") (Join-Path $ReleaseRoot "activation_config.json")
 Copy-Item -Force (Join-Path $Root "update_config.json") (Join-Path $ReleaseRoot "update_config.json")
@@ -235,6 +236,11 @@ Copy-Item -Force (Join-Path $Root "assets\offline-license-public.json") (Join-Pa
 $ReleaseExtension = Join-Path $ReleaseRoot "ae-extension"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ReleaseExtension
 Copy-Item -Recurse -Force (Join-Path $Root "ae-extension") $ReleaseExtension
+# The OniCaption panel, and the program that starts its Python (from Python 3.10's venv module).
+$ReleaseCaptions = Join-Path $ReleaseRoot "onicaption-extension"
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ReleaseCaptions
+Copy-Item -Recurse -Force (Join-Path $Root "onicaption-extension") $ReleaseCaptions
+Copy-Item -Force (Join-Path $Root "assets\python-venv.exe") (Join-Path $ReleaseRoot "assets\python-venv.exe")
 # The Oniflow Ramp effect for After Effects, built from ae-plugin (cargo build --release, then copied
 # to its plugin folder; ae-plugin\tools\own_runtime.py puts onnxruntime.dll and its C++ runtime there). Settings > Application links After Effects to it.
 $EffectBuild = Join-Path (Split-Path -Parent $Root) "oniflow-ramp-target\plugin"
@@ -256,7 +262,7 @@ foreach ($Profile in $ReleaseConfig.PSObject.Properties) {
 }
 $ReleaseConfigJson = $ReleaseConfig | ConvertTo-Json -Depth 20
 [System.IO.File]::WriteAllText($ReleaseConfigPath, $ReleaseConfigJson, [System.Text.UTF8Encoding]::new($false))
-$ProtectedPythonFiles = @("anime_vfi.py", "anime_vfi_gui.py", "offline_license.py", "runtime_security.py")
+$ProtectedPythonFiles = @("anime_vfi.py", "anime_vfi_gui.py", "offline_license.py", "onicaption.py", "runtime_security.py")
 foreach ($ProtectedFile in $ProtectedPythonFiles) {
     $SourcePath = Join-Path $ReleaseRoot $ProtectedFile
     $BytecodePath = [System.IO.Path]::ChangeExtension($SourcePath, ".pyc")

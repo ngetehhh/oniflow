@@ -30,6 +30,7 @@ FORBIDDEN_RELEASE_FILES = {
     Path("anime_vfi.py"),
     Path("anime_vfi_gui.py"),
     Path("offline_license.py"),
+    Path("onicaption.py"),
     Path("runtime_security.py"),
 }
 REQUIRED_RELEASE_FILES = {
@@ -37,6 +38,9 @@ REQUIRED_RELEASE_FILES = {
     Path("anime_vfi.pyc"),
     Path("anime_vfi_gui.pyc"),
     Path("offline_license.pyc"),
+    Path("onicaption.pyc"),
+    Path("onicaption-extension/CSXS/manifest.xml"),
+    Path("assets/python-venv.exe"),
     Path("runtime_security.pyc"),
     Path("integrity-manifest.json"),
     Path("ae-effect/OniflowRamp.aex"),

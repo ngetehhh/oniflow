@@ -54,11 +54,29 @@ A video layer larger than its composition is interpolated at the size the compos
 composition at 1080p. That is faster, and the picture stays where it is. The video keeps its full size when the layer
 shows it at 100% scale, or has effects, masks, layer styles, 3D, an animated anchor point or a scale expression.
 
+## OniCaption
+
+Automatic captions for speech and songs, in a panel of its own in After Effects. Turn it on in
+Settings > Application > OniCaption.
+
+- It needs an NVIDIA GeForce GTX 16-series, RTX 20-series or newer card, with 8 GB of memory or more
+  recommended: captions use about 6 GB, the optional English translation about 8 GB. It does not run on AMD, Intel and GTX 10-series cards.
+- The engine is a download of 4.8 GB. Optional: English translation (5.2 GB) and better lyrics from songs (2.6 GB).
+  Cancel any time: Download goes on where it stopped.
+- To keep the models on another drive, click Change before the first download. About 1.9 GB stays in your user folder,
+  `.katapas`. To move them later, click Remove and download them again.
+- Turning the panel off keeps the engine. Remove deletes what Oniflow downloaded, never your transcripts. Do this before
+  you uninstall Oniflow: the uninstaller does not delete the engine.
+- The panel asks to install or repair the engine: open Oniflow once, which is enough after Oniflow was moved.
+  Otherwise press Download on the card.
+
 ## Common Errors
 
 ### GPU VRAM is insufficient
 
-Use Fast quality, reduce FPS Multiplier, or select Memory Saver.
+4K video with GMFSS needs more than 11 GB of graphics memory. Use the RIFE 4.25 model, or make the video smaller. In
+After Effects it is enough to scale a 4K layer down to a 1080p composition, before adding effects or masks.
+For smaller videos use Fast quality or Memory Saver, and close other programs that use the graphics card.
 
 ### Unsupported encoder
 

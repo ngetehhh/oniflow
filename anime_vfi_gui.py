@@ -42,6 +42,7 @@ from anime_vfi import (
     check_upscale,
     PipelineError, available_backends, backend_label, load_config, probe_video, remove_abandoned_temp,
 )
+import onicaption
 from offline_license import device_id as offline_device_id, verify_license
 from runtime_security import verify_integrity, verify_runtime_access
 
@@ -1621,13 +1622,23 @@ def download_tensorrt(files: list[TensorrtFile], folder: Path, progress, cancell
 AE_EXTENSION_ID = "com.oniflow.ae"
 AE_EXTENSION_SOURCE = ROOT / "ae-extension"
 AE_LOCATION_FILE = "oniflow-location.json"
+# Auto captions, a panel of its own; its engine is downloaded by onicaption.py.
+ONICAPTION_ID = "com.onicaption.ae"
+ONICAPTION_SOURCE = ROOT / "onicaption-extension"
+ONICAPTION_PYTHON = ROOT / "assets" / "python-venv.exe"
+ONICAPTION_RUNTIME = ROOT / "work" / "python-runtime"
+ONICAPTION_PARTS = {
+    "base": ("Engine (required)", "Hears speech and songs in about 100 languages and separates vocals from music."),
+    "translate": ("English translation (optional)", "Writes the captions in English (Hy-MT3 7B)."),
+    "lyrics": ("Better lyrics from songs (optional)", "A second model listens along when Detect hears a song (Qwen3-ASR)."),
+}
 # Older prototype panels that would show up as a second Oniflow entry in After Effects.
 AE_LEGACY_EXTENSION_IDS = ("com.oniflow.aftereffects.panel", "Oniflow-AE-Extension-0.1.0")
 
 
-def ae_extension_dir() -> Path:
+def ae_extension_dir(extension: str = AE_EXTENSION_ID) -> Path:
     app_data = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-    return app_data / "Adobe" / "CEP" / "extensions" / AE_EXTENSION_ID
+    return app_data / "Adobe" / "CEP" / "extensions" / extension
 
 
 def installed_after_effects() -> list[str]:
@@ -1655,9 +1666,9 @@ def installed_after_effects() -> list[str]:
     return sorted(found)
 
 
-def ae_extension_installed_version() -> str:
+def ae_extension_installed_version(extension: str = AE_EXTENSION_ID) -> str:
     try:
-        data = json.loads((ae_extension_dir() / AE_LOCATION_FILE).read_text(encoding="utf-8"))
+        data = json.loads((ae_extension_dir(extension) / AE_LOCATION_FILE).read_text(encoding="utf-8"))
         return str(data.get("app_version", ""))
     except (OSError, json.JSONDecodeError):
         return ""
@@ -1672,27 +1683,45 @@ def _allow_unsigned_cep_panels() -> None:
             winreg.SetValueEx(key, "PlayerDebugMode", 0, winreg.REG_SZ, "1")
 
 
-def install_ae_extension() -> Path:
-    if not (AE_EXTENSION_SOURCE / "CSXS" / "manifest.xml").is_file():
+def _install_panel(source: Path, extension: str) -> Path:
+    if not (source / "CSXS" / "manifest.xml").is_file():
         raise RuntimeError("The After Effects panel files are missing from this Oniflow installation.")
-    target = ae_extension_dir()
+    target = ae_extension_dir(extension)
     staging = target.with_name(target.name + ".installing")
     shutil.rmtree(staging, ignore_errors=True)
-    shutil.copytree(AE_EXTENSION_SOURCE, staging)
+    shutil.copytree(source, staging)
     (staging / AE_LOCATION_FILE).write_text(
         json.dumps({"root": str(ROOT), "app_version": APP_VERSION}, indent=2), encoding="utf-8"
     )
     shutil.rmtree(target, ignore_errors=True)
     staging.replace(target)
-    for legacy in AE_LEGACY_EXTENSION_IDS:
-        shutil.rmtree(target.parent / legacy, ignore_errors=True)
     if sys.platform == "win32":
         _allow_unsigned_cep_panels()
     return target
 
 
+def install_ae_extension() -> Path:
+    target = _install_panel(AE_EXTENSION_SOURCE, AE_EXTENSION_ID)
+    for legacy in AE_LEGACY_EXTENSION_IDS:
+        shutil.rmtree(target.parent / legacy, ignore_errors=True)
+    return target
+
+
 def remove_ae_extension() -> None:
     shutil.rmtree(ae_extension_dir(), ignore_errors=True)
+
+
+def install_onicaption() -> Path:
+    return _install_panel(ONICAPTION_SOURCE, ONICAPTION_ID)
+
+
+def onicaption_installed() -> bool:
+    return (ae_extension_dir(ONICAPTION_ID) / "CSXS" / "manifest.xml").is_file()
+
+
+def remove_onicaption() -> None:
+    """Takes the panel away. Its engine, models and transcripts in ~/.katapas stay."""
+    shutil.rmtree(ae_extension_dir(ONICAPTION_ID), ignore_errors=True)
 
 
 # The Oniflow Ramp effect (Time Remap, Dedupe + Remap) stays in the app folder. After Effects gets
@@ -2109,6 +2138,9 @@ class AnimeVfiPro:
         self.tensorrt_download: dict[str, object] = {
             "active": False, "done": 0, "total": 0, "error": "", "cancel": threading.Event(),
         }
+        self.onicaption_download: dict[str, object] = {
+            "part": "", "last": "", "done": 0, "total": 0, "stage": "", "error": "", "cancel": threading.Event(),
+        }
         self.other_gpu: str | None = None  # set by the device check on PCs without an NVIDIA card
         self.available_backend_ids = available_backends(load_config(BASE_CONFIG_PATH))
         self.backend_labels = {backend: backend_label(backend) for backend in self.available_backend_ids}
@@ -2150,6 +2182,7 @@ class AnimeVfiPro:
         self.root.after(1000, self._start_gpu_update)
         self.root.after(6000, self._maybe_auto_check_for_updates)
         self.root.after(3000, self._refresh_ae_extension)
+        self.root.after(3000, self._refresh_onicaption)
         clear_previews()  # left behind when a player still had one open, or after a crash
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
@@ -3058,6 +3091,7 @@ class AnimeVfiPro:
             toggle("Application", "discord_activity", "Show Oniflow on my Discord profile (never the video names)")
         self._build_theme_card(tab_content["Application"], window)
         self._build_ae_extension_card(tab_content["Application"], window)
+        self._build_onicaption_card(tab_content["Application"], window)
         creator_card = ctk.CTkFrame(
             tab_content["Application"], fg_color="#111a2e", border_width=1, border_color="#263552"
         )
@@ -4502,6 +4536,230 @@ class AnimeVfiPro:
             self._log(f"After Effects panel updated to {APP_VERSION}.")
         except Exception as exc:
             self._log(f"After Effects panel update failed: {exc}")
+
+    def _build_onicaption_card(self, parent: ctk.CTkScrollableFrame, window: ctk.CTkToplevel) -> None:
+        card = ctk.CTkFrame(parent, fg_color="#111a2e", border_width=1, border_color="#263552")
+        card.pack(fill="x", padx=14, pady=(18, 4))
+
+        def text(master, words: str, colour: str = "#b6c2d2", width: int = 620) -> ctk.CTkLabel:
+            return ctk.CTkLabel(master, text=words, text_color=colour, wraplength=width, justify="left", anchor="w",
+                                height=20)
+
+        ctk.CTkLabel(card, text="ONICAPTION", font=("Segoe UI", 12, "bold"), text_color="#38bdf8").pack(
+            anchor="w", padx=14, pady=(12, 2)
+        )
+        text(card, "Automatic captions in After Effects: it listens to a layer, also to songs, and writes its words as "
+             "styled captions. Everything runs on this PC; only Find Lyrics searches the internet. After turning it on, "
+             "restart After Effects and open Window > Extensions > OniCaption. A card with 8 GB of memory or more is "
+             "recommended.").pack(anchor="w", padx=14, pady=(0, 6))
+        enabled = ctk.BooleanVar(value=onicaption_installed())
+        switch = ctk.CTkSwitch(
+            card, text="Enable OniCaption panel in After Effects", variable=enabled, fg_color="#1b2940",
+            progress_color="#287bb5", button_color="#dbeafe", button_hover_color="#ffffff",
+        )
+        switch.pack(anchor="w", padx=14, pady=(4, 6))
+        status = text(card, "Checking the graphics card...", "#94a3b8")
+        status.pack(fill="x", padx=14, pady=(0, 8))
+        rows: dict[str, tuple[ctk.CTkLabel, ctk.CTkButton]] = {}
+        for part, (title, about) in ONICAPTION_PARTS.items():
+            row = ctk.CTkFrame(card, fg_color="transparent")
+            row.pack(fill="x", padx=14, pady=(0, 8))
+            button = ctk.CTkButton(row, text="", width=90, fg_color="#475569", hover_color="#64748b")
+            button.pack(side="right", padx=(10, 0))
+            words = ctk.CTkFrame(row, fg_color="transparent")
+            words.pack(side="left", fill="x", expand=True)
+            text(words, title, "#e2e8f0", 500).pack(fill="x")
+            text(words, about, "#94a3b8", 500).pack(fill="x")
+            state = text(words, "", "#94a3b8", 500)
+            state.pack(fill="x")
+            rows[part] = state, button
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        change = ctk.CTkButton(row, text="Change", width=90, fg_color="#475569", hover_color="#64748b")
+        change.pack(side="right", padx=(10, 0))
+        folder = text(row, "", "#94a3b8", 500)
+        folder.pack(side="left", fill="x", expand=True)
+        reason: str | None = None  # why this PC cannot use it; None until that is known
+
+        def size(part: str) -> str:
+            return f"{sum(file.size for file in onicaption.missing(part)) / 1e9:.1f} GB"
+
+        def toggle() -> None:
+            try:
+                if enabled.get():
+                    self._log(f"OniCaption panel installed: {install_onicaption()}")
+                else:
+                    remove_onicaption()
+                    self._log("OniCaption panel removed.")
+            except Exception as exc:
+                messagebox.showerror("OniCaption", f"The panel could not be changed.\n\n{exc}", parent=window)
+                show()
+                return
+            show()
+            if not enabled.get():
+                return
+            if onicaption.ready("base") or self.onicaption_download["part"]:
+                messagebox.showinfo(
+                    "OniCaption",
+                    "The OniCaption panel is installed.\n\nRestart After Effects, then open Window > Extensions > "
+                    "OniCaption.", parent=window,
+                )
+            else:
+                download("base")
+
+        def choose_folder() -> bool:
+            """Asks for another folder; False when it cannot be used."""
+            chosen = filedialog.askdirectory(parent=window, title="Folder for the OniCaption models")
+            if not chosen:
+                return False
+            path = Path(chosen)
+            try:
+                if problem := onicaption.check_folder(path):
+                    raise OSError(problem)
+                onicaption.use_folder(None if path == onicaption.home() else path)
+            except OSError as exc:
+                messagebox.showerror("OniCaption", str(exc), parent=window)
+                return False
+            finally:
+                show()
+            return True
+
+        def download(part: str) -> None:
+            title = ONICAPTION_PARTS[part][0]
+            question = f"{title}: Oniflow will download {size(part)}.\n\nModels folder: {onicaption.models_folder()}"
+            if onicaption.can_choose_folder():
+                question += "\nTo keep them on another drive, choose No and click Change first."
+            if part == "base":
+                question += (
+                    "\n\nAbout 1.9 GB of it always goes to your user folder."
+                    "\n\nThe files come from their makers (Hugging Face, Meta, PyPI, PyTorch) under their own licenses, "
+                    "listed in THIRD_PARTY_NOTICES.md. The word timing model (MMS, by Meta) is CC BY-NC 4.0: "
+                    "for non-commercial use only."
+                )
+            if messagebox.askyesno("OniCaption", question + "\n\nDownload now?", parent=window):
+                self._start_onicaption_download(part)
+            show()
+
+        def remove(part: str) -> None:
+            if not messagebox.askyesno(
+                "OniCaption", f"Delete the downloaded files of {ONICAPTION_PARTS[part][0]}?\n\nYour transcripts stay.",
+                parent=window,
+            ):
+                return
+            try:
+                onicaption.remove(part)
+                self._log(f"OniCaption: {ONICAPTION_PARTS[part][0]} removed.")
+            except OSError as exc:
+                messagebox.showerror("OniCaption", str(exc), parent=window)
+            show()
+
+        def show() -> None:
+            """Writes down how things are. It looks at the files, so not at every step of a download."""
+            running = self.onicaption_download["part"]
+            installed = onicaption_installed()
+            enabled.set(installed)
+            switch.configure(state="normal" if installed or reason == "" else "disabled")
+            if reason is not None:
+                version = ae_extension_installed_version(ONICAPTION_ID)
+                panel = (f"Panel installed (with Oniflow {version})" if version else "Panel installed, not by Oniflow: "
+                         "it is left as it is") if installed else "Panel not installed"
+                found = ", ".join(installed_after_effects()) or "After Effects was not found on this PC"
+                status.configure(text=reason or f"{panel}  |  {found}")
+            for part, (state, button) in rows.items():
+                if running == part:
+                    button.configure(text="Cancel", state="normal", command=self.onicaption_download["cancel"].set)
+                    continue
+                failed = self.onicaption_download["error"] if self.onicaption_download["last"] == part else ""
+                if onicaption.ready(part):
+                    own = onicaption.removable(part)
+                    state.configure(text="Downloaded." if own else "Already on this PC.")
+                    button.configure(text="Remove", state="normal" if own and not running else "disabled",
+                                     command=functools.partial(remove, part))
+                    continue
+                state.configure(text=(f"{failed}\n" if failed else "") + f"Not downloaded: {size(part)}.")
+                allowed = reason == "" and not running and (part == "base" or onicaption.ready("base"))
+                button.configure(text="Download", state="normal" if allowed else "disabled",
+                                 command=functools.partial(download, part))
+            folder.configure(text=f"Models folder: {onicaption.models_folder()}")
+            change.configure(state="normal" if onicaption.can_choose_folder() and not running else "disabled")
+
+        def follow(before: str) -> None:
+            if not window.winfo_exists():
+                return
+            running = str(self.onicaption_download["part"])
+            if running != before:
+                show()
+            if running:
+                done, total = self.onicaption_download["done"], self.onicaption_download["total"]
+                rows[running][0].configure(
+                    text=f"{self.onicaption_download['stage']}: {done / 1e9:.2f} of {total / 1e9:.2f} GB "
+                         f"({100 * done // max(1, total)}%). You can keep using Oniflow.")
+            window.after(400, follow, running)
+
+        def detected(worker: threading.Thread) -> None:
+            nonlocal reason
+            if not window.winfo_exists():
+                return
+            if worker.is_alive():
+                window.after(100, detected, worker)
+                return
+            reason = onicaption.unsupported(*tensorrt_card(), ONICAPTION_RUNTIME)
+            show()
+
+        switch.configure(command=toggle)
+        change.configure(command=choose_folder)
+        show()
+        follow(str(self.onicaption_download["part"]))
+        worker = threading.Thread(target=tensorrt_card, daemon=True)
+        worker.start()
+        detected(worker)
+
+    def _start_onicaption_download(self, part: str) -> None:
+        """Runs on when Settings is closed; the card in Settings follows self.onicaption_download."""
+        download = self.onicaption_download
+        if download["part"]:
+            return
+        download.update(part=part, last=part, done=0, total=0, stage="Starting", error="", cancel=threading.Event())
+        title = ONICAPTION_PARTS[part][0]
+
+        def progress(done: int, total: int, stage: str) -> None:
+            download.update(done=done, total=total, stage=stage)
+
+        def finished(error: str | None) -> None:
+            download.update(part="", error=error or "")
+            self._log(f"OniCaption: {title} is ready." if error is None else
+                      f"OniCaption: {title} was not downloaded: {error or 'cancelled'}")
+
+        def work() -> None:
+            try:
+                onicaption.install(
+                    part, lambda request: urllib.request.urlopen(request, timeout=30, context=https_context()),
+                    progress, download["cancel"], ONICAPTION_RUNTIME, ONICAPTION_PYTHON,
+                )
+                error = None
+            except onicaption.Cancelled:
+                error = ""
+            except urllib.error.URLError as exc:
+                error = f"Download stopped: {exc.reason}. Check your internet connection. Download goes on where it stopped."
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+            self.root.after(0, finished, error)
+
+        self._log(f"Downloading OniCaption: {title}...")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _refresh_onicaption(self) -> None:
+        """Keeps an installed OniCaption in step with this Oniflow, after an update or when it was moved."""
+        try:
+            if ae_extension_installed_version(ONICAPTION_ID) not in ("", APP_VERSION):
+                install_onicaption()
+                self._log(f"OniCaption panel updated with Oniflow {APP_VERSION}.")
+            if onicaption.reconnect(ONICAPTION_RUNTIME):
+                self._log("OniCaption now uses this Oniflow folder.")
+            if onicaption.removable("base") and not onicaption.ready("base"):
+                self._log("OniCaption is not complete. Settings > Application > OniCaption downloads what is missing.")
+        except Exception as exc:
+            self._log(f"OniCaption update failed: {exc}")
 
     def _maybe_auto_check_for_updates(self) -> None:
         if not self.settings.get("auto_check_updates", True):

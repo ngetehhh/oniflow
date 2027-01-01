@@ -1,6 +1,7 @@
 # Oniflow Release Checklist
 
 - Confirm written permission to distribute every model weight.
+- OniCaption: do not add the HyperACE model to its download without written permission of its maker.
 - Review GMFSS and dependency licenses with legal counsel.
 - Replace the current GPL FFmpeg build or comply with its distribution obligations.
 - Include source offers and notices required by bundled components.
