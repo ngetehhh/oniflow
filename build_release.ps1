@@ -24,6 +24,7 @@ $ReleaseDocuments = @(
     "EULA.md",
     "PRIVACY.md",
     "THIRD_PARTY_NOTICES.md",
+    "GPL-3.0.txt",
     "UPDATE_POLICY.md",
     "DISTRIBUTION_SECURITY.md",
     "RELEASE_CHECKLIST.md"

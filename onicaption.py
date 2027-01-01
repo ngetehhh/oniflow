@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -102,8 +103,6 @@ PACKAGES = (
             43748, "a5dfcef1fc16360aab65b8b60518a9d19cc7916ffc296ee0907819490686429e"),
 )
 
-# The panel also uses models/separate/vocals.ckpt (HyperACE) when it is there. It is not downloaded:
-# its maker has not allowed that yet, see THIRD_PARTY_NOTICES.md. Without it Demucs separates the voice.
 _LLAMA = File("llama/",
               "https://github.com/ggml-org/llama.cpp/releases/download/b13880/llama-b13880-bin-win-vulkan-x64.zip",
               31274323, "7cdfd16bd222b31295d97ef27154d55a0604b097fa6231e773dd00152900b95a")
@@ -127,6 +126,9 @@ FILES = {
         File("models/large-v3/README.md",
              _HF + "Systran/faster-whisper-large-v3/resolve/edaa852ec7e145841d8ffdb056a99866b5f0a478/README.md",
              2052, "39e96252229f5a3d0141dc81afb65a36fd205461ac21e5b70f2cd1248ef0082c"),
+        File("models/separate/bs_roformer_ft1_anvuew_sdr_12.55.ckpt",
+             _HF + "anvuew/BS-RoFormer/resolve/24988f47270cb3529b62c4f3bbb8234f4586de9b/bs_roformer_ft1_anvuew_sdr_12.55.ckpt",
+             204493312, "60347271e8493fdff28ef558c3b2297afb869a1f4462594ed548038264bec395"),
         File("models/karaoke/karaoke_bs_roformer_anvuew.ckpt",
              _HF + "anvuew/karaoke_bs_roformer/resolve/0d4423d42e12cf2ba39ae09171028507b8a2a7be/karaoke_bs_roformer_anvuew.ckpt",
              204486925, "206d04757cb5f75ca3b55f8a0a48f5c26aa2351d4ff3c7adbfc9affa30ea3ae4"),
@@ -169,6 +171,12 @@ def _torch_cache() -> Path:
     """Where PyTorch looks for downloaded models (torch.hub.get_dir)."""
     cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
     return Path(os.environ.get("TORCH_HOME") or Path(cache) / "torch") / "hub" / "checkpoints"
+
+
+def masked(text: object) -> str:
+    """Text for the log, which users send to others: without the name of their Windows account."""
+    text = re.sub(re.escape(str(Path.home())).replace(r"\\", r"[\\/]+"), "~", str(text), flags=re.I)
+    return re.sub(r"\b[a-z]:[\\/]+users[\\/]+[^\\/\"']+", "~", text, flags=re.I)
 
 
 def path_of(place: str) -> Path:
@@ -328,6 +336,10 @@ def use_folder(folder: Path | None) -> None:
         _winapi.CreateJunction(str(target), str(models))
 
 
+def _name(file: File | Package) -> str:
+    return file.place if isinstance(file, File) else file.url.rsplit("/", 1)[1]
+
+
 # --- Download --------------------------------------------------------------------------
 def _real_parent(path: Path) -> Path:
     while not path.exists():
@@ -335,7 +347,7 @@ def _real_parent(path: Path) -> Path:
     return path
 
 
-def _check_space(files: list[File | Package]) -> None:
+def _check_space(files: list[File | Package], log) -> None:
     needed: dict[int, list] = {}
 
     def add(path: Path, size: int) -> None:
@@ -350,12 +362,13 @@ def _check_space(files: list[File | Package]) -> None:
     if any(isinstance(file, Package) for file in files):
         add(home(), PYTHON_SIZE)
     for folder, size in needed.values():
-        if shutil.disk_usage(folder).free < size:
-            drive = Path(os.path.realpath(folder)).drive
+        free, drive = shutil.disk_usage(folder).free, Path(os.path.realpath(folder)).drive
+        log(f"{drive} {free / 1e9:.1f} GB free, {size / 1e9:.1f} GB needed")
+        if free < size:
             raise OSError(f"There is not enough space on {drive} ({size / 1e9:.1f} GB needed).")
 
 
-def _fetch(file: File | Package, connect, progress, cancelled: threading.Event) -> Path:
+def _fetch(file: File | Package, connect, progress, cancelled: threading.Event, log) -> Path:
     """Downloads a file, going on where an earlier download stopped. progress gets its bytes so far."""
     part = _download_of(file)
     part.parent.mkdir(parents=True, exist_ok=True)
@@ -392,6 +405,7 @@ def _fetch(file: File | Package, connect, progress, cancelled: threading.Event) 
                 if received < file.size:
                     raise ConnectionError("The connection was closed too early.")
             except (OSError, http.client.HTTPException) as exc:
+                log(f"{_name(file)}: {type(exc).__name__}: {exc}, at {received / 1e6:.0f} MB")
                 gone = isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403, 404, 410)
                 failures += 1
                 if gone or failures > 6 or getattr(exc, "errno", None) == errno.ENOSPC:
@@ -400,7 +414,7 @@ def _fetch(file: File | Package, connect, progress, cancelled: threading.Event) 
                     raise Cancelled from None
     if received != file.size or digest.hexdigest() != file.sha256:
         part.unlink()
-        raise ValueError(f"{part.name.removesuffix('.part')} was damaged during the download. Try again.")
+        raise ValueError(f"{_name(file)} was damaged during the download. Try again.")
     return part
 
 
@@ -466,6 +480,49 @@ def _connect_python(venv: Path, runtime: Path) -> None:
     (venv / "pyvenv.cfg").write_text(text, encoding="utf-8")
 
 
+def _python_problem(venv: Path) -> str:
+    """Why the packages of the engine cannot be loaded, or nothing."""
+    check = subprocess.run(
+        [str(venv / "Scripts" / "python.exe"), "-c",
+         "import torch, torchaudio, faster_whisper, demucs.apply, demucs.states, einops, budoux, cutlet, jaconv, mojimoji"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+        env={**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"},
+        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS,
+    )
+    return (check.stderr.strip().splitlines() or [f"code {check.returncode}"])[-1] if check.returncode else ""
+
+
+def _check_all(part: str, progress, cancelled: threading.Event, log) -> None:
+    """Reads every file that is there, so that install() downloads the damaged ones again."""
+    files = [file for file in FILES[part] if have(file)]
+    total, done = sum(file.size for file in files), 0
+    for file in files:
+        own = file.place in _ours()
+        if file.place.endswith("/"):
+            if own:
+                _remember(file.place, "check")  # small: unpacked again instead
+            done += file.size
+            continue
+        digest = hashlib.sha256()
+        with path_of(file.place).open("rb") as handle:
+            while data := handle.read(4 * 1024 * 1024):
+                if cancelled.is_set():
+                    raise Cancelled
+                digest.update(data)
+                done += len(data)
+                progress(done, total, "Checking")
+        if digest.hexdigest() != file.sha256:
+            log(f"{file.place} is damaged")
+            if not own:
+                raise OSError(f"{path_of(file.place)} is damaged, but not from Oniflow. Move it away and try again.")
+            _remember(file.place, "damaged")
+    if part == "base" and have_python() and (reason := _python_problem(home() / "venv")):
+        log(f"Python: {reason}")
+        if _python_mark() is None:
+            raise OSError(f"{home() / 'venv'} does not work, but it is not from Oniflow: {reason}")
+        _write(home() / "venv" / "oniflow.json", {"packages": "damaged"})
+
+
 def _make_python(archives: list[Path], runtime: Path, launcher: Path) -> None:
     venv = home() / "venv"
     new = home() / "venv.new"
@@ -481,15 +538,7 @@ def _make_python(archives: list[Path], runtime: Path, launcher: Path) -> None:
         'import os, sys; sys.path.append(os.path.join(sys.base_prefix, "Lib", "site-packages"))\n', encoding="ascii")
     for package, archive in zip(PACKAGES, archives):
         _unpack(archive, packages, package.inside)
-    check = subprocess.run(
-        [str(new / "Scripts" / "python.exe"), "-c",
-         "import torch, torchaudio, faster_whisper, demucs.apply, demucs.states, einops, budoux, cutlet"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-        env={**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"},
-        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS,
-    )
-    if check.returncode:
-        reason = (check.stderr.strip().splitlines() or [f"code {check.returncode}"])[-1]
+    if reason := _python_problem(new):
         shutil.rmtree(new, ignore_errors=True)
         raise OSError(f"The engine does not start on this PC: {reason}")
     _write(new / "oniflow.json", {"packages": PYTHON_KEY})
@@ -515,26 +564,43 @@ def _only_one():
             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def install(part: str, connect, progress, cancelled: threading.Event, runtime: Path, launcher: Path) -> None:
+def install(part: str, connect, progress, cancelled: threading.Event, runtime: Path, launcher: Path,
+            log=lambda text: None, repair: bool = False) -> None:
     """Downloads what is missing. What was downloaded is kept when it stops halfway.
 
-    connect opens a urllib request. progress gets the bytes so far, all bytes, and what is being done."""
+    connect opens a urllib request. progress gets the bytes so far, all bytes, and what is being done.
+    repair: first looks whether the files that are there are whole, and the packages can be loaded."""
     with _only_one():
         if os.path.lexists(home() / "models") and not (home() / "models").exists():
             raise OSError(f"The folder for the models cannot be reached: {models_folder()}")
+        if repair:
+            reconnect(runtime)
+            _check_all(part, progress, cancelled, log)
         files = missing(part)
         for file in files:
             _check_own(file)
-        _check_space(files)
+        log(f"{len(files)} files to download, {sum(file.size for file in files) / 1e9:.2f} GB")
+        if not files:
+            return
+        _check_space(files, log)
         total, done, archives = sum(file.size for file in files), 0, []
         for file in files:
-            fetched = _fetch(file, connect, lambda now: progress(done + now, total, "Downloading"), cancelled)
+            try:
+                fetched = _fetch(file, connect, lambda now: progress(done + now, total, "Downloading"), cancelled, log)
+            except Cancelled:
+                raise
+            except Exception:
+                free = shutil.disk_usage(_real_parent(_download_of(file))).free
+                log(f"{_name(file)} failed; {free / 1e9:.1f} GB free")
+                raise
+            log(f"{_name(file)} downloaded")
             done += file.size
             if isinstance(file, Package):
                 archives.append(fetched)
                 if len(archives) == len(PACKAGES):
                     progress(done, total, "Setting up")
                     _make_python(archives, runtime, launcher)
+                    log("Python is set up")
                     for archive in archives:
                         archive.unlink(missing_ok=True)
             elif file.place.endswith("/"):

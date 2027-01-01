@@ -38,7 +38,7 @@ from faster_whisper.vad import VadOptions, get_speech_timestamps  # noqa: E402
 
 import lead  # noqa: E402
 import singing  # noqa: E402
-from gpu import half, memory_told  # noqa: E402
+from gpu import half, watched  # noqa: E402
 from scripts import SPACELESS, convert, latin, spaceless, split_words  # noqa: E402
 from split import demucs_voice  # noqa: E402
 from translate import to_english  # noqa: E402
@@ -792,5 +792,5 @@ def main():
 
 
 if __name__ == "__main__":
-    with memory_told("listening"):
+    with watched("listening"):
         main()

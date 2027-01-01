@@ -16,7 +16,7 @@ function kpRun(work) {
     try {
         return work();
     } catch (e) {
-        return '{"error":' + kpQuote(e.message || e) + "}";
+        return '{"error":' + kpQuote(e.message || e) + ',"line":' + (e.line || 0) + "}";
     }
 }
 

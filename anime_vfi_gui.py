@@ -4579,6 +4579,13 @@ class AnimeVfiPro:
         change.pack(side="right", padx=(10, 0))
         folder = text(row, "", "#94a3b8", 500)
         folder.pack(side="left", fill="x", expand=True)
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        repair = ctk.CTkButton(row, text="Repair", width=90, fg_color="#475569", hover_color="#64748b",
+                               command=lambda: self._start_onicaption_download(repair=True))
+        repair.pack(side="left")
+        ctk.CTkButton(row, text="Open log folder", width=130, fg_color="#475569", hover_color="#64748b",
+                      command=self._open_onicaption_logs).pack(side="left", padx=(10, 0))
         reason: str | None = None  # why this PC cannot use it; None until that is known
 
         def size(part: str) -> str:
@@ -4587,7 +4594,7 @@ class AnimeVfiPro:
         def toggle() -> None:
             try:
                 if enabled.get():
-                    self._log(f"OniCaption panel installed: {install_onicaption()}")
+                    self._log(f"OniCaption panel installed: {onicaption.masked(install_onicaption())}")
                 else:
                     remove_onicaption()
                     self._log("OniCaption panel removed.")
@@ -4682,6 +4689,8 @@ class AnimeVfiPro:
                                  command=functools.partial(download, part))
             folder.configure(text=f"Models folder: {onicaption.models_folder()}")
             change.configure(state="normal" if onicaption.can_choose_folder() and not running else "disabled")
+            there = any(onicaption.have(file) for file in onicaption.FILES["base"]) or onicaption.have_python()
+            repair.configure(state="normal" if reason == "" and there and not running else "disabled")
 
         def follow(before: str) -> None:
             if not window.winfo_exists():
@@ -4714,28 +4723,43 @@ class AnimeVfiPro:
         worker.start()
         detected(worker)
 
-    def _start_onicaption_download(self, part: str) -> None:
-        """Runs on when Settings is closed; the card in Settings follows self.onicaption_download."""
+    def _open_onicaption_logs(self) -> None:
+        folder = onicaption.home() / "logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)
+
+    def _start_onicaption_download(self, part: str = "base", repair: bool = False) -> None:
+        """Runs on when Settings is closed; the card in Settings follows self.onicaption_download.
+
+        repair: checks every file of what was downloaded, and gets the damaged and missing ones again."""
         download = self.onicaption_download
         if download["part"]:
             return
         download.update(part=part, last=part, done=0, total=0, stage="Starting", error="", cancel=threading.Event())
-        title = ONICAPTION_PARTS[part][0]
+        parts = [part]
+        if repair:
+            parts += [name for name in ("translate", "lyrics") if onicaption.ready(name) or onicaption.removable(name)]
+
+        def log(text: str) -> None:
+            self.events.put(("log", f"OniCaption: {onicaption.masked(text)}"))
 
         def progress(done: int, total: int, stage: str) -> None:
             download.update(done=done, total=total, stage=stage)
 
         def finished(error: str | None) -> None:
+            title = ONICAPTION_PARTS[str(download["last"])][0]
             download.update(part="", error=error or "")
-            self._log(f"OniCaption: {title} is ready." if error is None else
-                      f"OniCaption: {title} was not downloaded: {error or 'cancelled'}")
+            log(f"{title} is ready." if error is None else f"{title} is not complete: {error or 'cancelled'}")
 
         def work() -> None:
             try:
-                onicaption.install(
-                    part, lambda request: urllib.request.urlopen(request, timeout=30, context=https_context()),
-                    progress, download["cancel"], ONICAPTION_RUNTIME, ONICAPTION_PYTHON,
-                )
+                for name in parts:
+                    download.update(part=name, last=name, done=0, total=0, stage="Starting")
+                    log(f"{'repairing' if repair else 'downloading'} {ONICAPTION_PARTS[name][0]}")
+                    onicaption.install(
+                        name, lambda request: urllib.request.urlopen(request, timeout=30, context=https_context()),
+                        progress, download["cancel"], ONICAPTION_RUNTIME, ONICAPTION_PYTHON, log, repair,
+                    )
                 error = None
             except onicaption.Cancelled:
                 error = ""
@@ -4745,7 +4769,6 @@ class AnimeVfiPro:
                 error = str(exc) or type(exc).__name__
             self.root.after(0, finished, error)
 
-        self._log(f"Downloading OniCaption: {title}...")
         threading.Thread(target=work, daemon=True).start()
 
     def _refresh_onicaption(self) -> None:
@@ -4759,7 +4782,7 @@ class AnimeVfiPro:
             if onicaption.removable("base") and not onicaption.ready("base"):
                 self._log("OniCaption is not complete. Settings > Application > OniCaption downloads what is missing.")
         except Exception as exc:
-            self._log(f"OniCaption update failed: {exc}")
+            self._log(f"OniCaption update failed: {onicaption.masked(exc)}")
 
     def _maybe_auto_check_for_updates(self) -> None:
         if not self.settings.get("auto_check_updates", True):

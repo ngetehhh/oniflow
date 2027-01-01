@@ -1,6 +1,5 @@
-"""Separates the voice of a file from everything else, with BS-RoFormer HyperACE v2 and Demucs.
+"""Separates the voice of a file from everything else, with a BS-RoFormer and Demucs.
 The first leaves less music but cuts off echoes, the second keeps them: halfway sounds most natural.
-Without the file of the first, which may not be given to everyone, Demucs does it alone.
 
 Usage: python split.py MEDIA VOCALS.wav MUSIC.wav --start SECONDS --duration SECONDS
 Together the two files are the original sound again. Progress goes to stdout as "PROGRESS 0-100".
@@ -14,12 +13,11 @@ import numpy as np
 import torch
 from faster_whisper import decode_audio
 
-from gpu import memory_told
-from hyperace import HyperMask
-from lead import RATE, separate
+from gpu import watched
+from lead import RATE, Mask, separate
 from llama import HOME
 
-MODEL = HOME / "models" / "separate" / "vocals.ckpt"
+MODEL = HOME / "models" / "separate" / "bs_roformer_ft1_anvuew_sdr_12.55.ckpt"
 DEMUCS = HOME / "models" / "demucs" / "955717e8-8726e21a.th"
 
 
@@ -42,12 +40,10 @@ def split(media, start, end, device, report):
     sound = torch.from_numpy(sound[:, round(start * RATE) : round(end * RATE)])
     if not sound.shape[1]:
         sys.exit("There is no audio in the selected range.")
-    voice = None
-    if MODEL.exists():
-        voice = separate(MODEL, HyperMask(), sound, device, lambda part: report(0.8 * part)).cpu()
+    clean = separate(MODEL, Mask(), sound, device, lambda part: report(0.8 * part)).cpu()
     full = demucs_voice(sound, device, shifts=2)
     report(1)
-    return full if voice is None else (voice + full) / 2, sound
+    return (clean + full) / 2, sound
 
 
 def write(path, sound, rate):
@@ -82,5 +78,5 @@ def main():
 
 
 if __name__ == "__main__":
-    with memory_told("separating the sound"):
+    with watched("separating the sound"):
         main()

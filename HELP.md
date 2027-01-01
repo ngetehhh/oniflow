@@ -61,14 +61,16 @@ Settings > Application > OniCaption.
 
 - It needs an NVIDIA GeForce GTX 16-series, RTX 20-series or newer card, with 8 GB of memory or more
   recommended: captions use about 6 GB, the optional English translation about 8 GB. It does not run on AMD, Intel and GTX 10-series cards.
-- The engine is a download of 4.8 GB. Optional: English translation (5.2 GB) and better lyrics from songs (2.6 GB).
+- The engine is a download of 5.0 GB. Optional: English translation (5.2 GB) and better lyrics from songs (2.6 GB).
   Cancel any time: Download goes on where it stopped.
 - To keep the models on another drive, click Change before the first download. About 1.9 GB stays in your user folder,
   `.katapas`. To move them later, click Remove and download them again.
 - Turning the panel off keeps the engine. Remove deletes what Oniflow downloaded, never your transcripts. Do this before
   you uninstall Oniflow: the uninstaller does not delete the engine.
 - The panel asks to install or repair the engine: open Oniflow once, which is enough after Oniflow was moved.
-  Otherwise press Download on the card.
+  Otherwise press Repair on the card: it checks every file and downloads the missing and damaged ones again.
+- Problems with captions are written to `.katapas\logs\onicaption.log` in your user folder (Open log folder on the card),
+  problems with the download to Oniflow's own log. Neither holds the name of your Windows account.
 
 ## Common Errors
 

@@ -1560,7 +1560,7 @@ class OnicaptionTests(unittest.TestCase):
         self.served[name] = body
         return onicaption.File(place, self.address + name, len(body), hashlib.sha256(body).hexdigest())
 
-    def install(self, part="base", stop_at=None):
+    def install(self, part="base", stop_at=None, **options):
         import threading
         import urllib.request
 
@@ -1573,7 +1573,7 @@ class OnicaptionTests(unittest.TestCase):
 
         with patch.object(cancelled, "wait", side_effect=lambda seconds: cancelled.is_set()):
             onicaption.install(part, lambda request: urllib.request.urlopen(request, timeout=10), progress, cancelled,
-                               self.root / "Oniflow" / "runtime", ROOT / "assets" / "python-venv.exe")
+                               self.root / "Oniflow" / "runtime", ROOT / "assets" / "python-venv.exe", **options)
         return seen
 
     def test_download_goes_on_after_cancel_and_dropped_connection(self):
@@ -1679,6 +1679,35 @@ class OnicaptionTests(unittest.TestCase):
             self.assertFalse(onicaption.ready("base"))
             self.assertEqual(onicaption.missing("base"), list(onicaption.PACKAGES))
 
+    def test_repair_replaces_only_damaged_and_missing_files(self):
+        self.install()
+        self.install("lyrics")
+        model = self.home / "models" / "a" / "model.bin"
+        model.write_bytes(bytes(len(self.BODY)))  # the size still fits
+        onicaption.path_of("torch/model.pt").unlink()
+        self.assertFalse(onicaption.ready("base"))
+        self.asked.clear()
+        said = []
+        self.install(repair=True, log=said.append)
+        self.assertEqual(model.read_bytes(), self.BODY)
+        self.assertEqual({name.split("-", 1)[1] for name, _ in self.asked}, {"models-a-model.bin", "torch-model.pt"})
+        self.assertIn("models/a/model.bin is damaged", said)
+        self.assertTrue(any("GB free" in line for line in said))
+        # Packages that do not load any more are put there again.
+        self.asked.clear()
+        answers = [SimpleNamespace(returncode=1, stderr="No module named 'tool'"), SimpleNamespace(returncode=0, stderr="")]
+        with patch.object(onicaption.subprocess, "run", side_effect=answers):
+            self.install(repair=True)
+        self.assertEqual(len(self.asked), len(onicaption.PACKAGES))
+        self.assertTrue(onicaption.ready("base"))
+
+    def test_failed_file_and_free_space_are_logged(self):
+        said, name = [], next(name for name in self.served if "model.bin" in name)
+        self.served[name] = bytes(len(self.BODY))
+        with self.assertRaises(ValueError):
+            self.install(log=said.append)
+        self.assertRegex(said[-1], r"^models/a/model.bin failed; [\d.]+ GB free$")
+
     def test_a_package_cannot_write_outside_its_folder(self):
         bad = self.root / "bad.whl"
         with zipfile.ZipFile(bad, "w") as package:
@@ -1731,8 +1760,10 @@ class OnicaptionContractTests(unittest.TestCase):
         self.assertIn(f'ExtensionBundleId="{anime_vfi_gui.ONICAPTION_ID}"', manifest)
         self.assertFalse(list(source.rglob("__pycache__")))
 
-    def test_model_without_permission_is_not_downloaded(self):
-        self.assertNotIn("HyperACE", "".join(file.url for files in onicaption.FILES.values() for file in files))
+    def test_log_hides_the_name_of_the_windows_account(self):
+        with patch.dict(os.environ, {"USERPROFILE": r"E:\People\Jane Doe"}):
+            said = onicaption.masked(r"in use: 'E:\People\Jane Doe\.katapas\a' e:/people/jane doe/b C:\Users\other\c")
+        self.assertEqual(said, r"in use: '~\.katapas\a' ~/b ~\c")
 
 
 if __name__ == "__main__":

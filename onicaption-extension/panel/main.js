@@ -11,6 +11,13 @@ const TRANSCRIPTS = path.join(HOME, "transcripts");
 const { saveTranscript, loadTranscripts, sameProject, best, answers } = require(path.join(ROOT, "panel", "transcripts.js"));
 const { addTimes, songTitle, pickSongs, searchSongs } = require(path.join(ROOT, "panel", "lyrics.js"));
 
+const { openLog, command } = require(path.join(ROOT, "panel", "log.js"));
+
+const LOG = path.join(HOME, "logs", "onicaption.log");
+const log = openLog(LOG);
+window.addEventListener("error", (e) => log(`PANEL ERROR ${e.error ? e.error.stack : e.message}`));
+window.addEventListener("unhandledrejection", (e) => log(`PANEL ERROR ${(e.reason && e.reason.stack) || e.reason}`));
+
 const $ = (id) => document.getElementById(id);
 for (const [group, languages] of Object.entries(LANGUAGES)) {
   const options = Object.entries(languages).map(([code, name]) => new Option(name, code));
@@ -34,6 +41,8 @@ let styleGroup = Object.keys(STYLES)[0];
 function status(text, isError = false) {
   $("status").textContent = text;
   $("status").classList.toggle("error", isError);
+  $("openLog").hidden = !isError;
+  if (isError) log(`SHOWN ${text}`);
 }
 
 function host(name, ...args) {
@@ -47,9 +56,13 @@ function host(name, ...args) {
       try {
         value = JSON.parse(reply);
       } catch (e) {
+        log(`AFTER EFFECTS ${name}: ${reply}`);
         return reject(new Error("Unexpected reply from After Effects: " + reply));
       }
-      if (value.error) reject(new Error(value.error));
+      if (value.error) {
+        log(`AFTER EFFECTS ${name}, line ${value.line}: ${value.error}`);
+        reject(new Error(value.error));
+      }
       else resolve(value);
     });
   });
@@ -83,12 +96,24 @@ function transcribe(layer, { language, english, prompt }, lyrics) {
     });
 }
 
-const startPython = (args) => spawn(PYTHON, args, { windowsHide: true, env: { ...process.env, PYTHONUTF8: "1" } });
+function startPython(args) {
+  const child = spawn(PYTHON, args, { windowsHide: true, env: { ...process.env, PYTHONUTF8: "1" } });
+  const begun = Date.now();
+  let card = "", errors = "";
+  child.stdout.on("data", (data) => (card = card || (/^INFO (.+)/m.exec(data) || [])[1]));
+  child.stderr.on("data", (data) => (errors = (errors + data).slice(-6000)));
+  child.on("error", (e) => log(`ENGINE did not start: ${e.message}`));
+  child.on("close", (code, signal) => {
+    const end = signal ? "canceled" : code ? `FAILED, code ${code}` : "done";
+    log(`ENGINE ${command(args)}\n${end} after ${((Date.now() - begun) / 1000).toFixed(1)} s${card ? `, ${card}` : ""}${code ? `\n${errors}` : ""}`);
+  });
+  return child;
+}
 
 const NO_ENGINE = "Open Oniflow > Settings > Application > OniCaption to install or repair the engine.";
 // What to tell the user when a Python program did not start (e: the error) or failed (what it wrote).
 const notStarted = (e) => new Error(e.code === "ENOENT" ? NO_ENGINE : "Could not start the engine: " + e.message);
-const noEngine = (errors) => /No Python at|No module named/.test(errors);
+const noEngine = (errors) => /No Python at|No module named|No such file.*\.katapas/.test(errors);
 const failed = (errors, otherwise) => new Error(noEngine(errors) ? NO_ENGINE : errors.trim().split("\n").pop() || otherwise);
 
 // Runs one of the Python programs. Gives false if it was canceled.
@@ -1138,6 +1163,15 @@ function play() {
   }
 }
 setInterval(play, 2200);
+
+$("openLog").onclick = () => spawn("explorer.exe", [path.dirname(LOG)]);
+try {
+  const [, version] = /ExtensionBundleVersion="([^"]+)"/.exec(fs.readFileSync(path.join(ROOT, "CSXS", "manifest.xml"), "utf8"));
+  const { appVersion } = JSON.parse(window.__adobe_cep__.getHostEnvironment());
+  log(`START OniCaption ${version}, After Effects ${appVersion}, Windows ${os.release()}, ${Math.round(os.totalmem() / 2 ** 30)} GB memory`);
+} catch (e) {
+  log(`START, ${e.message}`);
+}
 
 if (project) loadSettings(kept.settings[project.file || ""] || NORMAL);
 showSettings();

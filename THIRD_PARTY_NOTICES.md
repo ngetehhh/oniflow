@@ -33,8 +33,8 @@ Oniflow includes the OniCaption panel (`onicaption-extension`) and `assets\pytho
 |---|---|
 | Whisper large-v3 (OpenAI), converted by Systran for faster-whisper | MIT |
 | MMS forced alignment model (Meta AI, "Scaling Speech Technology to 1,000+ Languages"), word timing | CC BY-NC 4.0: non-commercial use only, naming the makers is required. https://creativecommons.org/licenses/by-nc/4.0/ |
-| BS-RoFormer HyperACE v2 vocals (pcunwa) | None stated, so Oniflow does **not** download it. The panel can use it when the user has it. Add it to `onicaption.py` only with written permission |
-| BS-RoFormer karaoke (anvuew, dataset by becruily) | GPL-3.0 |
+| BS-RoFormer vocals, fine-tuned (anvuew, https://huggingface.co/anvuew/BS-RoFormer) | GPL-3.0; text in `GPL-3.0.txt` |
+| BS-RoFormer karaoke (anvuew, dataset by becruily, https://huggingface.co/anvuew/karaoke_bs_roformer) | GPL-3.0; text in `GPL-3.0.txt` |
 | Hybrid Transformer Demucs (Meta AI, Alexandre Defossez): package and weights | MIT for the code; its makers do not state a separate license for the weights, trained on MUSDB18-HQ and 800 more songs |
 | Hy-MT3 7B (Tencent), optional | Apache-2.0 |
 | Qwen3-ASR 1.7B (Alibaba), converted by ggml-org, optional | Apache-2.0 |
