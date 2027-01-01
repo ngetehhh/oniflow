@@ -38,10 +38,21 @@ let mode = "smart"; // the card used last
 let page = "captions";
 let styleGroup = Object.keys(STYLES)[0];
 
+// Shows a message that goes away by itself: after the work it is about, and when there was time to read it.
 function status(text, isError = false) {
   $("status").textContent = text;
   $("status").classList.toggle("error", isError);
   $("openLog").hidden = !isError;
+  $("oni").classList.remove("glad", "sad");
+  void $("oni").getBoundingClientRect(); // makes the animation start over
+  $("oni").classList.add(isError ? "sad" : "glad");
+  $("message").classList.toggle("shown", Boolean(text));
+  clearTimeout(status.timer);
+  const leave = () => {
+    if (busy || engine) status.timer = setTimeout(leave, 1500);
+    else $("message").classList.remove("shown");
+  };
+  status.timer = setTimeout(leave, isError ? 10000 : 2000 + 45 * text.length);
   if (isError) log(`SHOWN ${text}`);
 }
 
@@ -520,6 +531,10 @@ async function look() {
       project = now;
       saveSettings();
     }
+    if (page === "audio" && !engine) {
+      const layer = await host("kpClip");
+      if (!busy && !engine) showClip(layer);
+    }
     if (engine || page !== "captions" || !saved.length) return;
     const layer = await host("kpSelected", source);
     if (busy || engine) return;
@@ -645,9 +660,10 @@ function showButtons() {
     button.disabled = busy || Boolean(engine);
     button.classList.toggle("working", Boolean(engine) && button.dataset.keep === keep);
   }
-  for (const id of ["apply", "again", "useLyrics", "findLyrics"]) $(id).disabled = busy || Boolean(engine);
+  for (const id of ["apply", "again", "useLyrics", "findLyrics", "addReverb", "removeReverb"]) $(id).disabled = busy || Boolean(engine);
   $("delete").disabled = busy;
-  $("working").hidden = !engine;
+  $("progress").hidden = $("cancel").hidden = !engine;
+  $("oni").classList.toggle("busy", Boolean(engine));
 }
 
 async function run(work) {
@@ -688,7 +704,7 @@ async function listen(layer, lyrics, again) {
   while (busy) await new Promise((resolve) => setTimeout(resolve, 50)); // a style is being applied
   run(async () => {
     await create(layer);
-    if (!lyrics) status(`${$("status").textContent} Wrong words? Use “I have the lyrics or script” below.`);
+    if (!lyrics) status(`${$("status").textContent} Wrong words? Try “Use lyrics or a script”.`);
   });
 }
 
@@ -710,6 +726,8 @@ async function create(layer) {
 for (const button of document.querySelectorAll("#modes button")) {
   button.onclick = () => {
     mode = button.dataset.mode;
+    turn = 0;
+    showLive();
     saveSettings();
     showSettings();
     if (!current) return;
@@ -788,7 +806,7 @@ $("find").onsubmit = (event) => {
         $("lyrics").value = song.lyrics;
         timed = song.timed;
         for (const other of $("songs").children) other.setAttribute("aria-pressed", String(other === button));
-        status("Now click Create captions from this text. Only the lines heard in your layer are used.");
+        status("Found it. Now click Create from this text.");
       };
       return button;
     }));
@@ -804,9 +822,11 @@ let soundFolder = localStorage.getItem("onicaption-sounds"); // the one the user
 // if that place is read-only.
 function soundPlaces(layer) {
   const name = `${path.basename(layer.path)} ${layer.start.toFixed(1)}-${(layer.start + layer.duration).toFixed(1)}s`;
+  // v2: made by the second separator. The files of the first one stay as they are, projects use them.
   const files = (folder, name) =>
-    ({ folder, vocals: path.join(folder, `${name} vocals.wav`), music: path.join(folder, `${name} music.wav`) });
-  const places = [path.dirname(layer.path), path.join(os.homedir(), "Documents")].map((place) => files(path.join(place, SOUNDS), name));
+    ({ folder, vocals: path.join(folder, `${name} vocals v2.wav`), music: path.join(folder, `${name} music v2.wav`), whole: path.join(folder, `${name}.wav`) });
+  const places = [path.dirname(layer.path), path.join(os.homedir(), "Documents")]
+    .map((place) => files(path.basename(place) === SOUNDS ? place : path.join(place, SOUNDS), name));
   if (!soundFolder) return places;
   // Files of the same name from different folders meet there.
   const origin = createHash("md5").update(path.dirname(layer.path).toLowerCase()).digest("hex").slice(0, 6);
@@ -815,11 +835,11 @@ function soundPlaces(layer) {
 
 function soundFiles(layer) {
   const places = soundPlaces(layer);
-  for (const { folder, vocals, music } of soundFolder ? places.slice(0, 1) : places) {
+  for (const { folder, ...files } of soundFolder ? places.slice(0, 1) : places) {
     try {
       fs.mkdirSync(folder, { recursive: true });
       fs.accessSync(folder, fs.constants.W_OK);
-      return { vocals, music };
+      return files;
     } catch (e) {
       // try the next one
     }
@@ -828,15 +848,15 @@ function soundFiles(layer) {
   throw new Error("The separated sound could not be saved next to your file or in Documents.");
 }
 
-async function separate(layer, files) {
-  status(`Separating "${layer.name}"...`);
+// Runs the engine's programs in turn, then puts the sound in the composition.
+async function makeSound(layer, files, jobs, done) {
   try {
-    const running = runEngine([
-      path.join(ROOT, "engine", "split.py"), layer.path, files.vocals, files.music,
-      "--start", String(layer.start), "--duration", String(layer.duration),
-    ]);
-    showButtons();
-    if (!(await running)) return status("Canceled.");
+    for (const [text, program, ...args] of jobs) {
+      status(text);
+      const running = runEngine([path.join(ROOT, "engine", program), ...args]);
+      showButtons();
+      if (!(await running)) return status("Canceled.");
+    }
   } catch (e) {
     return status(e.message, true);
   } finally {
@@ -844,45 +864,104 @@ async function separate(layer, files) {
     showButtons();
   }
   while (busy) await new Promise((resolve) => setTimeout(resolve, 50));
-  await run(() => useSound(layer, files, true));
+  await run(() => useSound(layer, files, true, done));
 }
 
-async function useSound(layer, files, fresh) {
-  const wanted = keep;
-  await host("kpUseSound", layer, files, wanted, fresh);
-  status({
-    vocals: "Instrumental removed. You hear only the vocals.", music: "Vocals removed. You hear only the instrumental.",
-    both: "Vocals and instrumental are on their own layers.",
-  }[wanted]);
+async function useSound(layer, files, fresh, done) {
+  await host("kpUseSound", layer, files, fresh);
+  status(done);
 }
 
+// Changes what is heard of a layer. heard: how much reverb each part has, such as {vocals: 70, music: 0};
+// "whole" is the sound without separating.
+async function changeSound(layer, heard, done) {
+  const places = soundFiles(layer);
+  const range = ["--start", String(layer.start), "--duration", String(layer.duration)];
+  const files = {}, jobs = [];
+  const separate = !("whole" in heard) && ![places.vocals, places.music].every((file) => modified(file) > modified(layer.path));
+  if (separate) jobs.push([`Separating "${layer.name}"...`, "split.py", layer.path, places.vocals, places.music, ...range]);
+  for (const [part, amount] of Object.entries(heard)) {
+    const whole = part === "whole";
+    if (amount) {
+      const from = whole ? layer.path : places[part];
+      files[part] = places[part].replace(/\.wav$/, ` reverb ${amount}.wav`);
+      if (separate || !(modified(files[part]) > modified(from))) {
+        jobs.push(["Adding reverb...", "reverb.py", from, files[part], "--amount", String(amount), ...(whole ? range : [])]);
+      }
+    } else if (!whole) files[part] = places[part];
+  }
+  if (!jobs.length) return useSound(layer, files, false, done);
+  void makeSound(layer, files, jobs, done); // not awaited, like listen()
+}
+
+const SEPARATED = {
+  vocals: [{ vocals: 0 }, "Now you hear only the vocals."],
+  music: [{ music: 0 }, "Now you hear only the music."],
+  both: [{ vocals: 0, music: 0 }, "Vocals and music are on their own layers."],
+};
 for (const button of document.querySelectorAll("#sounds button")) {
   button.onclick = () =>
     run(async () => {
       keep = button.dataset.keep;
-      const layer = await host("kpSource");
-      const files = soundFiles(layer);
-      const ready = Object.values(files).every((file) => modified(file) > modified(layer.path));
-      if (ready) return useSound(layer, files, false);
-      void separate(layer, files); // not awaited, like listen()
+      await changeSound(await host("kpSource", true), ...SEPARATED[keep]);
     });
+}
+
+// What is heard of a layer now, as changeSound() takes it, and the part that reverb goes on: the one of the
+// selected layer, or else the vocals.
+function soundNow(layer) {
+  const heard = {};
+  const read = (file) => /(?: (vocals|music)(?: v\d+)?)?(?: reverb (\d+))?\.wav$/.exec(file) || [];
+  for (const file of layer.sounds) heard[read(file)[1] || "whole"] = Number(read(file)[2] || 0);
+  if (!layer.sounds.length) heard.whole = 0;
+  const chosen = layer.sounds.includes(layer.chosen) && read(layer.chosen)[1];
+  return { heard, part: chosen || ("vocals" in heard ? "vocals" : Object.keys(heard)[0]) };
+}
+
+function setReverb(amount, done) {
+  return run(async () => {
+    keep = null;
+    const layer = await host("kpSource", true);
+    const { heard, part } = soundNow(layer);
+    await changeSound(layer, { ...heard, [part]: amount }, done);
+  });
+}
+$("addReverb").onclick = () => setReverb(number("reverbAmount"), "Reverb added.");
+$("removeReverb").onclick = () => setReverb(0, "Reverb removed.");
+
+// Shows the reverb of the selected clip. The slider goes to it when another clip is selected.
+let clip = "";
+function showClip(layer) {
+  const { heard, part } = layer.path ? soundNow(layer) : { heard: {} };
+  const amount = heard[part] || 0;
+  const now = JSON.stringify([layer.path, layer.startTime, part, amount]);
+  if (now === clip) return;
+  clip = now;
+  $("clipName").textContent = layer.path ? layer.name : "No clip selected";
+  $("clipReverb").textContent = !layer.path ? "" : amount ? `${{ vocals: "Vocals ", music: "Music ", whole: "Reverb " }[part]}${amount}%` : "No reverb";
+  $("clipReverb").classList.toggle("on", amount > 0);
+  $("addReverb").textContent = amount ? "Update" : "Add reverb";
+  $("removeReverb").hidden = !amount;
+  if (!layer.path) return;
+  $("reverbAmount").value = amount || $("reverbAmount").defaultValue;
+  showSettings();
 }
 
 $("openSounds").onclick = () =>
   run(async () => {
-    const layer = await host("kpSource").catch((e) => {
+    const layer = await host("kpSource", true).catch((e) => {
       if (!soundFolder) throw e; // it is known without a layer
     });
-    const separated = layer && / \d+\.\d-\d+\.\ds( \w{6})? (vocals|music)\.wav$/.test(layer.path);
+    const separated = layer && / \d+\.\d-\d+\.\ds( \w{6})?( (vocals|music)( v\d+)?)?( reverb \d+)?\.wav$/.test(layer.path);
     const folders = separated ? [path.dirname(layer.path)] : layer ? soundPlaces(layer).map((place) => place.folder) : [soundFolder];
     const folder = folders.find((f) => fs.existsSync(f));
-    if (!folder) return status("There are no separated sounds of this layer yet. Choose Vocals only, Music only or Both first.", true);
+    if (!folder) return status("There are no separated sounds of this layer yet. Choose Vocals, Music or Both first.", true);
     spawn("explorer.exe", [folder]);
     status("");
   });
 
 function showSoundFolder() {
-  $("soundFolder").textContent = soundFolder ? `Sound files are saved in ${soundFolder}.` : `Sound files are saved next to your file, in "${SOUNDS}".`;
+  $("soundFolder").textContent = soundFolder || `${SOUNDS}, next to your file`;
   $("resetSounds").hidden = !soundFolder;
 }
 showSoundFolder();
@@ -932,6 +1011,8 @@ function showSettings() {
   for (const button of document.querySelectorAll("#modes button")) {
     button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
   }
+  $("modes").style.setProperty("--at", [...$("modes").children].findIndex((button) => button.dataset.mode === mode));
+  document.querySelector("nav").style.setProperty("--at", [...document.querySelectorAll("nav button")].findIndex((button) => button.dataset.page === page));
   for (const button of document.querySelectorAll("nav button")) {
     button.setAttribute("aria-pressed", String(button.dataset.page === page));
     $(button.dataset.page).hidden = button.dataset.page !== page;
@@ -946,6 +1027,11 @@ function showSettings() {
   for (const range of document.querySelectorAll("[type=range]")) {
     range.nextElementSibling.textContent = range.value + (range.dataset.unit || "%");
     range.style.setProperty("--fill", `${((range.value - range.min) / (range.max - range.min)) * 100}%`);
+  }
+  // The more reverb, the longer it stays.
+  for (const [i, bar] of [...$("echo").children].entries()) {
+    bar.style.height = `${Math.max(8, 100 * Math.exp((-i * 9) / number("reverbAmount")))}%`;
+    bar.style.animationDelay = `${i * 45}ms`;
   }
   showStage();
 }
@@ -1066,7 +1152,7 @@ function startProject(now) {
 function loadSettings(from) {
   mode = from.mode;
   strengths = { ...from.strengths };
-  for (const [id, value] of from.inputs) {
+  for (const [id, value] of [...NORMAL.inputs, ...from.inputs]) { // older settings lack newer inputs
     if (!$(id)) continue;
     if ($(id).type === "checkbox") $(id).checked = value;
     else $(id).value = value;
@@ -1079,6 +1165,22 @@ function loadSettings(from) {
 }
 
 const SAMPLE = "Your text"; // in the previews
+function preview(sample) {
+  const text = document.createElement("b");
+  // Separate letters, so the styles can move them one by one.
+  for (const [i, letter] of [...sample].entries()) {
+    const span = document.createElement("i");
+    span.textContent = letter;
+    span.style.setProperty("--i", i);
+    span.style.setProperty("--w", sample.slice(0, i).split(" ").length - 1);
+    text.append(span);
+  }
+  const box = document.createElement("span");
+  box.className = "preview";
+  box.setAttribute("aria-hidden", "true");
+  box.append(text);
+  return box;
+}
 for (const [group, styles] of Object.entries(STYLES)) {
   const tab = document.createElement("button");
   tab.textContent = group;
@@ -1094,19 +1196,7 @@ for (const [group, styles] of Object.entries(STYLES)) {
   for (const [name, label] of styles) {
     const button = document.createElement("button");
     button.dataset.style = name;
-    const text = document.createElement("b");
-    // Separate letters, so the previews can move them one by one.
-    for (const [i, letter] of [...SAMPLE].entries()) {
-      const span = document.createElement("i");
-      span.textContent = letter;
-      span.style.setProperty("--i", i);
-      span.style.setProperty("--w", i > SAMPLE.indexOf(" ") ? 1 : 0);
-      text.append(span);
-    }
-    const box = document.createElement("span");
-    box.className = "preview";
-    box.setAttribute("aria-hidden", "true");
-    box.append(text);
+    const box = preview(SAMPLE);
     button.append(box, label);
     button.onclick = () => {
       style = name;
@@ -1164,6 +1254,26 @@ function play() {
 }
 setInterval(play, 2200);
 
+// The picture on the first page shows the captions as they will be: how many words at a time, in which style.
+const DEMO = "Say it out loud and watch every word land right on the beat.".split(" ")
+  .map((text, i) => ({ text, start: i * 0.38, end: i * 0.38 + 0.34, segment: 0 }));
+let turn = 0;
+function showLive() {
+  const list = makeCaptions(DEMO, Number(mode) || mode, { language: "en", punctuation: $("punctuation").checked });
+  const one = list[turn++ % list.length];
+  if (page === "captions" && !document.hidden) {
+    const box = preview(one.text);
+    box.dataset.style = style;
+    $("live").className = calm.matches ? "" : "play";
+    $("live").textContent = "";
+    $("live").append(box);
+  }
+  clearTimeout(showLive.timer);
+  showLive.timer = setTimeout(showLive, calm.matches ? 3000 : Math.max(650, (one.end - one.start) * 1000 + 250));
+}
+showLive();
+
+$("message").onclick = () => !engine && $("message").classList.remove("shown");
 $("openLog").onclick = () => spawn("explorer.exe", [path.dirname(LOG)]);
 try {
   const [, version] = /ExtensionBundleVersion="([^"]+)"/.exec(fs.readFileSync(path.join(ROOT, "CSXS", "manifest.xml"), "utf8"));
@@ -1176,6 +1286,7 @@ try {
 if (project) loadSettings(kept.settings[project.file || ""] || NORMAL);
 showSettings();
 showButtons();
+status(HELLO);
 look().then(restore);
 // After Effects may open the panel before the project.
 document.documentElement.addEventListener("mouseenter", restore);

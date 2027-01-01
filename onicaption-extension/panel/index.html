@@ -7,39 +7,34 @@
 </head>
 <body>
 <nav>
-  <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
-    <defs><linearGradient id="oni" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5d7d"/><stop offset="1" stop-color="#ffa26b"/></linearGradient></defs>
-    <path fill="url(#oni)" d="M5 2c0 4 1.500 6.500 4.500 7.800A17 17 0 0 1 16 8.500c2.300 0 4.500.5 6.500 1.300C25.500 8.500 27 6 27 2c2.500 3 3.200 7 1.600 10.600.9 1.700 1.400 3.600 1.400 5.400C30 25 24 30 16 30S2 25 2 18c0-1.800.5-3.700 1.400-5.400C1.800 9 2.500 5 5 2z"/>
-    <path fill="none" stroke="#17131d" stroke-width="2.600" stroke-linecap="round" d="M9 17.500h6M19 17.500h4M11 23h10"/>
-  </svg>
   <button data-page="captions">Captions</button>
   <button data-page="stylesPage">Styles</button>
   <button data-page="adjust">Adjust</button>
   <button data-page="audio">Audio</button>
 </nav>
 <main id="captions">
+  <div id="live" aria-hidden="true"></div>
+  <div id="modes" role="group" aria-label="Words at a time">
+    <button data-mode="1" title="One word at a time">1</button>
+    <button data-mode="2" title="Two words at a time">2</button>
+    <button data-mode="3" title="Three words at a time">3</button>
+    <button data-mode="smart" title="Short phrases that belong together">Phrase</button>
+    <button data-mode="sentence" title="Full sentences">Sentence</button>
+  </div>
   <div class="pair">
-    <label>Spoken language
+    <label>Language
       <select id="language"></select>
     </label>
     <label>Subtitles
       <select id="subtitles">
-        <option value="same">Same as speech</option>
-        <option value="english">In English</option>
+        <option value="same">Original</option>
+        <option value="english">English</option>
       </select>
     </label>
   </div>
-  <span class="name">Show at a time</span>
-  <div id="modes" role="group" aria-label="Show at a time">
-    <button data-mode="1" title="Each word on its own">1 word</button>
-    <button data-mode="2" title="Two words at a time">2 words</button>
-    <button data-mode="3" title="Three words at a time">3 words</button>
-    <button data-mode="smart" title="Short phrases that belong together">Phrase</button>
-    <button data-mode="sentence" title="Full sentences">Sentence</button>
-  </div>
   <button id="apply" class="primary">Create captions</button>
   <details id="result" hidden open>
-    <summary>Timing and words</summary>
+    <summary>Edit words and timing</summary>
     <div id="track" hidden>
       <div class="head">
         <button id="play" type="button">▶ Play</button>
@@ -48,33 +43,33 @@
         <button id="closer" type="button" aria-label="Zoom in" title="Zoom in">+</button>
       </div>
       <div id="view"><div id="strip"></div></div>
-      <p>Drag a box to move it. Drag the ends of the top box to make it longer.</p>
+      <p>Drag to move. Pull the ends to stretch.</p>
       <div class="pair">
         <button id="here" type="button" title="Starts the chosen box where the playhead is">Start at playhead</button>
-        <button id="go" type="button" title="Moves the playhead to the chosen box">Go to it</button>
+        <button id="go" type="button" title="Moves the playhead to the chosen box">Go to box</button>
       </div>
     </div>
     <div id="words"></div>
-    <p>Click a word to change it or to set its time.</p>
+    <p>Click a word to edit it.</p>
   </details>
   <details>
-    <summary>I have the lyrics or script</summary>
-    <p>Exact words give better captions. Find them on lrclib.net or paste them, one line per sentence. The whole song is fine: only the lines heard in your layer are used.</p>
+    <summary>Use lyrics or a script</summary>
+    <p>Best for songs. Find the lyrics online (lrclib.net) or paste them. Extra lines are skipped.</p>
     <form id="find">
       <input id="song" type="text" placeholder="Song and artist" aria-label="Song and artist" spellcheck="false">
-      <button id="findLyrics">Find lyrics</button>
+      <button id="findLyrics">Find</button>
     </form>
     <div id="songs"></div>
-    <textarea id="lyrics" rows="6" aria-label="Lyrics or script" spellcheck="false"></textarea>
-    <button id="useLyrics" class="primary">Create captions from this text</button>
+    <textarea id="lyrics" rows="5" placeholder="One line per sentence" aria-label="Lyrics or script" spellcheck="false"></textarea>
+    <button id="useLyrics" class="primary">Create from this text</button>
   </details>
   <details>
-    <summary>More options</summary>
-    <label>Names or special terms
+    <summary>More</summary>
+    <label>Names to spell right
       <input id="prompt" type="text" placeholder="e.g. Tokopedia, After Effects">
     </label>
-    <label class="toggle">Show punctuation <input id="punctuation" type="checkbox" checked></label>
-    <label class="toggle">All captions in one layer <input id="single" type="checkbox"></label>
+    <label class="toggle">Punctuation <input id="punctuation" type="checkbox" checked></label>
+    <label class="toggle">Everything in one layer <input id="single" type="checkbox"></label>
     <button id="again">Listen again</button>
     <button id="delete" class="danger">Delete all captions</button>
   </details>
@@ -91,10 +86,10 @@
   <div id="stage"><div id="middleX"></div><div id="middleY"></div><span id="sample"></span></div>
   <p class="hint">Drag the text to place it.</p>
   <div class="card">
-        <label class="range">Text size <input id="size" type="range" min="40" max="250" step="5" value="100"><output></output></label>
+    <label class="range">Size <input id="size" type="range" min="40" max="250" step="5" value="100"><output></output></label>
     <label class="range">Up / down <input id="y" type="range" min="0" max="100" value="50"><output></output></label>
     <label class="range">Left / right <input id="x" type="range" min="0" max="100" value="50"><output></output></label>
-    <button id="reset" class="link">Reset size and position</button>
+    <button id="reset" class="link">Reset</button>
   </div>
   <div class="card">
     <label class="toggle">Fade in <input id="fadeIn" type="checkbox"></label>
@@ -108,32 +103,43 @@
       <label class="range">Width <input id="backgroundWidth" type="range" min="0" max="150" value="35" aria-label="Extra width"><output></output></label>
       <label class="range">Height <input id="backgroundHeight" type="range" min="0" max="150" value="22" aria-label="Extra height"><output></output></label>
       <label class="range">Corners <input id="backgroundCorners" type="range" min="0" max="100" step="5" value="20" aria-label="Roundness of the corners"><output></output></label>
-      <div class="ends"><span>Sharp</span><span>Round</span></div>
     </div>
   </div>
 </main>
 <main id="audio" hidden>
-  <p>Separate the voice and the music of the selected layer.</p>
   <div id="sounds">
-    <button data-keep="vocals"><b>Vocals only</b>No music</button>
-    <button data-keep="music"><b>Music only</b>No vocals</button>
-    <button data-keep="both"><b>Both</b>Two layers</button>
+    <button data-keep="vocals"><span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Vocals</button>
+    <button data-keep="music"><span class="bars music" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Music</button>
+    <button data-keep="both"><span class="bars both" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Both</button>
   </div>
-  <p>The first time takes about a minute. Your own layer is only muted: to hear it again, press Ctrl+Z, or delete the new layers and turn its speaker on.</p>
-  <p><span id="soundFolder"></span> Do not delete sound files your project uses.</p>
+  <div class="card">
+    <div id="clip"><b id="clipName">No clip selected</b><span id="clipReverb"></span></div>
+    <label class="range">Reverb <input id="reverbAmount" type="range" min="10" max="100" step="5" value="70" aria-label="Amount of reverb"><output></output></label>
+    <span id="echo" class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+    <div id="reverbButtons">
+      <button id="addReverb">Add reverb</button>
+      <button id="removeReverb" hidden>Remove</button>
+    </div>
+  </div>
+  <p>Your layer is only muted. Undo brings it back.</p>
+  <p>Saved in <b id="soundFolder"></b>. Keep these files while your project uses them.</p>
   <div id="folderButtons">
     <button id="openSounds" class="link">Open folder</button>
     <button id="pickSounds" class="link">Change folder</button>
     <button id="resetSounds" class="link">Use default</button>
   </div>
 </main>
-<footer>
-  <div id="working" hidden>
-    <progress id="progress" max="100" value="0" aria-label="Progress"></progress>
-    <button id="cancel" class="link">Cancel</button>
-  </div>
-  <p id="status" role="status">Select your video or audio layer, then click Create captions.</p>
-  <button id="openLog" class="link" hidden>Open log folder</button>
+<footer id="message">
+  <progress id="progress" max="100" value="0" aria-label="Progress" hidden></progress>
+  <svg id="oni" viewBox="0 0 32 32" aria-hidden="true">
+    <defs><linearGradient id="skin" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5d7d"/><stop offset="1" stop-color="#ffa26b"/></linearGradient></defs>
+    <path fill="url(#skin)" d="M5 2c0 4 1.500 6.500 4.500 7.800A17 17 0 0 1 16 8.500c2.300 0 4.500.5 6.500 1.300C25.500 8.500 27 6 27 2c2.500 3 3.200 7 1.600 10.600.9 1.700 1.400 3.600 1.400 5.400C30 25 24 30 16 30S2 25 2 18c0-1.800.5-3.700 1.400-5.400C1.800 9 2.500 5 5 2z"/>
+    <g class="eyes"><rect x="9" y="14.500" width="3.400" height="5" rx="1.700"/><rect x="19.600" y="14.500" width="3.400" height="5" rx="1.700"/></g>
+    <rect class="mouth" x="12" y="22.500" width="8" height="2.600" rx="1.300"/>
+  </svg>
+  <p id="status" role="status">Select a clip, then create captions.</p>
+  <button id="cancel" class="link" hidden>Cancel</button>
+  <button id="openLog" class="link" hidden>Open log</button>
 </footer>
 <svg width="0" height="0" aria-hidden="true"><filter id="wiggle" x="-10%" y="-30%" width="120%" height="160%">
   <feTurbulence type="fractalNoise" baseFrequency=".045" numOctaves="1">

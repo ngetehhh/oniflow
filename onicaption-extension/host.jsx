@@ -32,35 +32,77 @@ function kpCheckTiming(layer) {
 }
 
 // The selected (or only) audio/video layer and the part of its file that is audible in the comp.
-function kpSource() {
+// own: for a layer made by kpUseSound, take the one it was made from.
+function kpSource(own) {
     return kpRun(function () {
-        var comp = kpComp();
-        var picked = comp.selectedLayers, layer = picked.length === 1 ? picked[0] : null;
-        if (!layer || !kpPath(layer)) { // nothing useful selected: fine when there is only one choice
-            var heard = [];
-            for (var i = 1; i <= comp.numLayers; i++) {
-                var own = comp.layer(i).comment.indexOf("OniSound") === 0; // made by kpUseSound
-                if (kpPath(comp.layer(i)) && comp.layer(i).hasAudio && !own) heard.push(comp.layer(i));
-            }
-            if (heard.length !== 1) throw new Error("Select one audio or video layer in the timeline.");
-            layer = heard[0];
-        }
-        if (!layer.hasAudio) throw new Error("The selected layer has no audio.");
-        if (layer.source.footageMissing) throw new Error("The source file of this layer is missing.");
-        kpCheckTiming(layer);
-        var speed = 100 / layer.stretch;
-        var start = Math.max(0, (Math.max(0, layer.inPoint) - layer.startTime) * speed);
-        var end = (Math.min(comp.duration, layer.outPoint) - layer.startTime) * speed;
-        if (end <= start) throw new Error("This layer is outside the composition's duration.");
-        return "{" + [
-            '"path":' + kpQuote(layer.source.file.fsName),
-            '"name":' + kpQuote(layer.name),
-            '"startTime":' + layer.startTime,
-            '"inPoint":' + layer.inPoint,
-            '"start":' + start,
-            '"duration":' + (end - start)
-        ].join(",") + "}";
+        return kpDescribe(own);
     });
+}
+
+// The same for the panel to look at all the time: {} if there is none.
+function kpClip() {
+    try {
+        return kpDescribe(true);
+    } catch (e) {
+        return "{}";
+    }
+}
+
+function kpDescribe(own) {
+    var comp = kpComp();
+    var picked = comp.selectedLayers, layer = picked.length === 1 ? picked[0] : null, i;
+    if (!layer || !kpPath(layer)) { // nothing useful selected: fine when there is only one choice
+        var heard = [];
+        for (i = 1; i <= comp.numLayers; i++) {
+            var made = comp.layer(i).comment.indexOf("OniSound") === 0; // by kpUseSound
+            if (kpPath(comp.layer(i)) && comp.layer(i).hasAudio && !made) heard.push(comp.layer(i));
+        }
+        if (heard.length !== 1) throw new Error("Select one audio or video layer in the timeline.");
+        layer = heard[0];
+    }
+    var chosen = kpPath(layer);
+    for (i = 1; own && i <= comp.numLayers; i++) {
+        if (!kpReplaces(layer, comp.layer(i))) continue;
+        layer = comp.layer(i);
+        i = 0; // that one may be made from another
+    }
+    if (!layer.hasAudio) throw new Error("The selected layer has no audio.");
+    if (layer.source.footageMissing) throw new Error("The source file of this layer is missing.");
+    kpCheckTiming(layer);
+    var speed = 100 / layer.stretch;
+    var start = Math.max(0, (Math.max(0, layer.inPoint) - layer.startTime) * speed);
+    var end = (Math.min(comp.duration, layer.outPoint) - layer.startTime) * speed;
+    if (end <= start) throw new Error("This layer is outside the composition's duration.");
+    var sounds = [];
+    for (i = 1; i <= comp.numLayers; i++) {
+        if (kpReplaces(comp.layer(i), layer)) sounds.push(kpQuote(kpPath(comp.layer(i))));
+    }
+    return "{" + [
+        '"path":' + kpQuote(layer.source.file.fsName),
+        '"name":' + kpQuote(layer.name),
+        '"startTime":' + layer.startTime,
+        '"inPoint":' + layer.inPoint,
+        '"start":' + start,
+        '"duration":' + (end - start),
+        '"chosen":' + kpQuote(chosen), // the file of the selected layer itself
+        '"sounds":[' + sounds.join(",") + "]" // the files heard in its place now
+    ].join(",") + "}";
+}
+
+// Whether a layer was made by kpUseSound to be heard in place of another one.
+function kpReplaces(layer, audio) {
+    return kpPath(audio) !== "" && layer.comment === "OniSound @" + audio.source.id && layer.inPoint < audio.outPoint && layer.outPoint > audio.inPoint;
+}
+
+// Removes the layers heard in place of one, and those in place of them, such as the reverb of its vocals.
+function kpRemoveSounds(comp, audio) {
+    var found = [], i;
+    for (i = 1; i <= comp.numLayers; i++) if (kpReplaces(comp.layer(i), audio)) found.push(comp.layer(i));
+    for (i = 0; i < found.length; i++) {
+        kpRemoveSounds(comp, found[i]);
+        found[i].locked = false;
+        found[i].remove();
+    }
 }
 
 function kpPath(layer) {
@@ -77,37 +119,34 @@ function kpPickFolder(start) {
     });
 }
 
-// Uses separated sound in place of a layer's own. keep: "vocals", "music" or "both".
-// files: {vocals, music}, paths of what lies between
-// source.start and source.start + source.duration; fresh: whether they were just made.
-function kpUseSound(source, files, keep, fresh) {
+// Uses other sound in place of a layer's own. files: the path for "vocals", "music" or "whole", of what lies
+// between source.start and source.start + source.duration. With none the layer is heard itself again.
+// fresh: whether they were just made.
+function kpUseSound(source, files, fresh) {
     return kpRun(function () {
         var comp = kpComp(), audio = kpFindLayer(comp, source), slow = audio.stretch / 100, i;
-        var tag = "OniSound @" + audio.source.id;
         app.beginUndoGroup("OniCaption: separate sound");
         try {
-            for (i = comp.numLayers; i >= 1; i--) {
-                var old = comp.layer(i);
-                if (old.comment !== tag || old.inPoint >= audio.outPoint || old.outPoint <= audio.inPoint) continue;
-                old.locked = false;
-                old.remove();
-            }
-            var kinds = [keep]; // no chained "? :", see kpKind
-            if (keep === "both") kinds = ["music", "vocals"];
+            var picked = comp.selectedLayers, chosen = picked.length === 1 ? picked[0].name : "", selected = audio;
+            kpRemoveSounds(comp, audio);
+            var all = ["whole", "music", "vocals"], kinds = [];
+            for (i = 0; i < all.length; i++) if (files[all[i]]) kinds.push(all[i]);
+            var names = {vocals: " (vocals)", music: " (instrumental)", whole: " (reverb)"};
             for (i = 0; i < kinds.length; i++) {
                 var layer = comp.layers.add(kpFootage(files[kinds[i]], audio.source.parentFolder, fresh));
-                layer.name = audio.name + (kinds[i] === "vocals" ? " (vocals)" : " (instrumental)");
-                layer.comment = tag;
+                layer.name = audio.name + names[kinds[i]];
+                layer.comment = "OniSound @" + audio.source.id;
                 layer.stretch = audio.stretch;
                 layer.startTime = audio.startTime + source.start * slow;
                 layer.inPoint = Math.max(layer.inPoint, audio.inPoint);
                 layer.outPoint = Math.min(layer.outPoint, audio.outPoint);
                 layer.moveAfter(audio);
+                if (layer.name === chosen) selected = layer; // made again: stays the selected one
             }
-            audio.audioEnabled = false;
-            var picked = comp.selectedLayers;
+            audio.audioEnabled = kinds.length === 0;
+            picked = comp.selectedLayers;
             for (i = 0; i < picked.length; i++) picked[i].selected = false;
-            audio.selected = true;
+            selected.selected = true;
         } finally {
             app.endUndoGroup();
         }

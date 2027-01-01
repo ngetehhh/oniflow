@@ -1,5 +1,4 @@
-"""Separates the voice of a file from everything else, with a BS-RoFormer and Demucs.
-The first leaves less music but cuts off echoes, the second keeps them: halfway sounds most natural.
+"""Separates the voice of a file from everything else, with a BS-RoFormer.
 
 Usage: python split.py MEDIA VOCALS.wav MUSIC.wav --start SECONDS --duration SECONDS
 Together the two files are the original sound again. Progress goes to stdout as "PROGRESS 0-100".
@@ -18,32 +17,15 @@ from lead import RATE, Mask, separate
 from llama import HOME
 
 MODEL = HOME / "models" / "separate" / "bs_roformer_ft1_anvuew_sdr_12.55.ckpt"
-DEMUCS = HOME / "models" / "demucs" / "955717e8-8726e21a.th"
 
 
-def demucs_voice(sound, device, shifts=0):
-    """The voice in a sound, 2 x samples at RATE. shifts: how often to listen again for a better result."""
-    from demucs.apply import apply_model
-    from demucs.states import load_model
-
-    # The file holds a pickled model; it is the official one, checked when it was downloaded.
-    model = load_model(torch.load(DEMUCS, map_location="cpu", weights_only=False)).eval()
-    mean, spread = sound.mean(), sound.std() + 1e-8
-    with torch.inference_mode():
-        parts = apply_model(model, ((sound - mean) / spread)[None], shifts=shifts, device=device)[0]
-    return (parts[model.sources.index("vocals")] * spread + mean).cpu()
-
-
-def split(media, start, end, device, report):
-    """(voice, all sound), both 2 x samples at RATE, from start to end in seconds."""
+def load(media, start, duration):
+    """The sound of a file, 2 x samples at RATE, from start on, both in seconds."""
     sound = np.stack(decode_audio(media, sampling_rate=RATE, split_stereo=True))
-    sound = torch.from_numpy(sound[:, round(start * RATE) : round(end * RATE)])
+    sound = torch.from_numpy(sound[:, round(start * RATE) : round((start + duration) * RATE)])
     if not sound.shape[1]:
         sys.exit("There is no audio in the selected range.")
-    clean = separate(MODEL, Mask(), sound, device, lambda part: report(0.8 * part)).cpu()
-    full = demucs_voice(sound, device, shifts=2)
-    report(1)
-    return (clean + full) / 2, sound
+    return sound
 
 
 def write(path, sound, rate):
@@ -59,6 +41,11 @@ def write(path, sound, rate):
     os.replace(path + ".new", path)
 
 
+def read(path):
+    """The sound of a file made by write(), 2 x samples. decode_audio() would cut off what goes past the limit."""
+    return np.fromfile(path, "<f4", offset=58).reshape(-1, 2).T
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("media")
@@ -70,8 +57,9 @@ def main():
 
     print("PROGRESS 5", flush=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    voice, sound = split(args.media, args.start, args.start + args.duration, device,
-                         lambda part: print("PROGRESS", round(15 + 80 * part), flush=True))
+    sound = load(args.media, args.start, args.duration)
+    voice = separate(MODEL, Mask(), sound, device,
+                     lambda part: print("PROGRESS", round(15 + 80 * part), flush=True)).cpu()
     write(args.vocals, voice, RATE)
     write(args.music, sound - voice, RATE)
     print("PROGRESS 100", flush=True)

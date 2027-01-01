@@ -45,7 +45,6 @@ import lead  # noqa: E402
 import singing  # noqa: E402
 from gpu import half, watched  # noqa: E402
 from scripts import SPACELESS, convert, latin, spaceless, split_words  # noqa: E402
-from split import demucs_voice  # noqa: E402
 from translate import to_english  # noqa: E402
 
 RATE = 16000
@@ -65,6 +64,7 @@ HUSH = 0.15  # cost of a letter where the voice is silent, per decibel below QUI
 QUIET = -10  # decibels below the loud parts
 HOME = Path.home() / ".katapas"
 MODEL = HOME / "models" / "large-v3"
+DEMUCS = HOME / "models" / "demucs" / "955717e8-8726e21a.th"
 # What Whisper learned from the end of videos and writes when it is unsure of a song.
 GOODBYE = re.compile(
     r"subscribe|thank(s| you) for (watching|listening)|(subtitles|captions) by|amara\.org"
@@ -166,9 +166,22 @@ def buried(audio):
     return length(voices(audio)) < 0.7 * length(voices(audio, 0.1))
 
 
+def demucs_voice(sound, device):
+    """The voice in a sound, 2 x samples at lead.RATE."""
+    from demucs.apply import apply_model
+    from demucs.states import load_model
+
+    # The file holds a pickled model; it is the official one, checked when it was downloaded.
+    model = load_model(torch.load(DEMUCS, map_location="cpu", weights_only=False)).eval()
+    mean, spread = sound.mean(), sound.std() + 1e-8
+    with torch.inference_mode():
+        parts = apply_model(model, ((sound - mean) / spread)[None], shifts=0, device=device)[0]
+    return (parts[model.sources.index("vocals")] * spread + mean).cpu()
+
+
 def separate(media, first, last, device):
-    """The voice in samples first to last of a file, without the music. Only Demucs: split.py is
-    slower, and the words come out no better with it."""
+    """The voice in samples first to last of a file, without the music. With Demucs: split.py
+    sounds better, but the words come out no better with it."""
     sound = np.stack(decode_audio(media, sampling_rate=lead.RATE, split_stereo=True))
     sound = torch.from_numpy(sound[:, first * lead.RATE // RATE : last * lead.RATE // RATE])
     return resample(demucs_voice(sound, device).mean(0), lead.RATE, RATE).numpy()
