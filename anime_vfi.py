@@ -791,37 +791,32 @@ def interpolate_gmfss(
         options.extend(["--throttle-ms", str(throttle_ms)])
     command.extend(options)
     choose_amd_library([(info, scale)])
-    try:
-        run_command(command, cwd=cwd)
-    except subprocess.CalledProcessError as exc:
-        error_output = str(exc.output or "").lower()
-        if exc.returncode == 3:
-            raise  # The engine found no GPU it can use and said why; another try would too.
-        if "out of memory" in error_output and scale > 0.5:
-            print("VFI_NOTICE GPU memory limit reached; retrying at motion scale 0.5", flush=True)
+    lighter = [value for value in (0.5, 0.25) if value < scale]
+    while True:
+        try:
+            run_command(command, cwd=cwd)
+            break
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode == 3:
+                raise  # The engine found no GPU it can use and said why; another try would too.
+            amp = "--amp" in command
+            if "out of memory" in str(exc.output or "").lower():
+                if not lighter:
+                    raise PipelineError(
+                        f"This graphics card does not have enough memory for {info.width}x{info.height}. Use a "
+                        "smaller video or the RIFE 4.25 model, and close other programs that use the card."
+                    ) from exc
+                values["scale"] = str(lighter.pop(0))
+                print(f"VFI_NOTICE GPU memory limit reached; retrying at motion scale {values['scale']}", flush=True)
+                command = [*resolve_engine_python(render_template(template, values)), *options]
+                if not amp and "--amp" in command:
+                    command.remove("--amp")
+            elif amp:
+                print("VFI_NOTICE mixed precision failed; retrying with full precision", flush=True)
+                command = [argument for argument in command if argument != "--amp"]
+            else:
+                raise
             silent_video.unlink(missing_ok=True)
-            retry_values = dict(values)
-            retry_values["scale"] = "0.5"
-            retry_command = resolve_engine_python(render_template(template, retry_values))
-            retry_command.extend(options)
-            run_command(retry_command, cwd=cwd)
-        elif "out of memory" in error_output and scale > 0.25:
-            print("VFI_NOTICE GPU memory limit reached; retrying at motion scale 0.25", flush=True)
-            silent_video.unlink(missing_ok=True)
-            retry_values = dict(values)
-            retry_values["scale"] = "0.25"
-            retry_command = resolve_engine_python(render_template(template, retry_values))
-            retry_command.extend(options)
-            run_command(retry_command, cwd=cwd)
-        elif "out of memory" in error_output:
-            raise PipelineError("GPU VRAM tidak cukup untuk video ini. Coba Flow 2x atau 4x untuk clip 4K.") from exc
-        elif "--amp" not in command:
-            raise
-        else:
-            print("VFI_NOTICE mixed precision failed; retrying with full precision", flush=True)
-            silent_video.unlink(missing_ok=True)
-            fallback_command = [argument for argument in command if argument != "--amp"]
-            run_command(fallback_command, cwd=cwd)
     if not silent_video.exists():
         raise PipelineError(f"GMFSS tidak membuat output yang diharapkan: {silent_video}")
     check_engine_resolution(probe_video(silent_video), info)

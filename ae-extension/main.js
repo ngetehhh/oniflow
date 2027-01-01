@@ -1219,6 +1219,9 @@ function run(command, args, onLine) {
 }
 
 function explainFailure(lines) {
+  // Said after the lighter tries failed too; the lines before it are PyTorch's own.
+  const memory = lines.filter((line) => /does not have enough memory for/.test(line));
+  if (memory.length) return memory.pop().replace(/^ERROR:\s*/, "");
   const important = lines.filter((line) => /error|failed|license|activate|access|not enough|out of memory/i.test(line));
   const shown = (important.length ? important : lines).slice(-4);
   return shown.join("\n") || "The Oniflow engine stopped without a message.";
