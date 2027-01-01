@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="com.onicaption.ae" ExtensionBundleVersion="0.2.0" ExtensionBundleName="OniCaption" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-  <ExtensionList><Extension Id="com.onicaption.ae.panel" Version="0.2.0"/></ExtensionList>
+<ExtensionManifest Version="7.0" ExtensionBundleId="com.onicaption.ae" ExtensionBundleVersion="0.2.1" ExtensionBundleName="OniCaption" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <ExtensionList><Extension Id="com.onicaption.ae.panel" Version="0.2.1"/></ExtensionList>
   <ExecutionEnvironment>
     <HostList><Host Name="AEFT" Version="[18.0,99.9]"/></HostList>
     <LocaleList><Locale Code="All"/></LocaleList>

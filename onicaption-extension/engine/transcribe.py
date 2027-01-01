@@ -26,6 +26,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
+# Here and not where they are used: two threads that import torchaudio at once can fail.
+import torchaudio
+from torchaudio.functional import resample
+from torchaudio.pipelines import MMS_FA
+
 # ctranslate2 uses the CUDA libraries that ship with torch.
 _torch_lib = os.path.join(os.path.dirname(torch.__file__), "lib")
 os.add_dll_directory(_torch_lib)
@@ -164,8 +169,6 @@ def buried(audio):
 def separate(media, first, last, device):
     """The voice in samples first to last of a file, without the music. Only Demucs: split.py is
     slower, and the words come out no better with it."""
-    from torchaudio.functional import resample
-
     sound = np.stack(decode_audio(media, sampling_rate=lead.RATE, split_stereo=True))
     sound = torch.from_numpy(sound[:, first * lead.RATE // RATE : last * lead.RATE // RATE])
     return resample(demucs_voice(sound, device).mean(0), lead.RATE, RATE).numpy()
@@ -175,8 +178,6 @@ def lead_only(media, first, last, device):
     """Like separate(), but without the backing voices. None if that cannot be done here."""
     if not lead.MODEL.exists() or device == "cpu":
         return None
-    from torchaudio.functional import resample
-
     sound = np.stack(decode_audio(media, sampling_rate=lead.RATE, split_stereo=True))
     sound = sound[:, first * lead.RATE // RATE : last * lead.RATE // RATE]
     try:
@@ -328,16 +329,12 @@ def spellable(text, language, dictionary):
 
 
 def load_aligner(device):
-    from torchaudio.pipelines import MMS_FA
-
     # Its output ends with a "star" token: any sound.
     return MMS_FA.get_model().to(device).eval(), MMS_FA.get_dict()
 
 
 def align(audio, segments, language, device, model, dictionary):
     """Replace word times in place. A segment that cannot be aligned keeps Whisper's times."""
-    import torchaudio
-
     star = dictionary["*"]
     duration = len(audio) / RATE
 
