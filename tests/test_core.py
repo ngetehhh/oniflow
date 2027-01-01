@@ -229,22 +229,46 @@ class CoreTests(unittest.TestCase):
         self.assertNotIn('"-shortest"', pipeline)
         self.assertIn('"-t", f"{video_duration:.6f}"', pipeline)
 
-    def test_full_graphics_memory_is_tried_again_ever_lighter(self):
-        info = MODULE.VideoInfo(1080, 1920, 30.0, 1.0, 30, "h264", "yuv420p", False, False)
-        config = {"gmfss_anime": {"command": ["python", "engine.py", "--output", "{output}", "--scale", "{scale}", "--amp"]}}
-        said, scales = "ERROR: torch.OutOfMemoryError: CUDA out of memory.", []
+    def test_full_graphics_memory_is_tried_at_lower_scale_then_at_half_size(self):
+        full = MODULE.VideoInfo(1080, 1922, 30.0, 1.0, 30, "h264", "yuv420p", False, False)
+        half = MODULE.replace(full, width=540, height=960)
+        template = ["python", "inference_video.py", "--output", "{output}", "--scale", "{scale}", "--amp"]
+        said = "ERROR: torch.OutOfMemoryError: CUDA out of memory."
 
-        def engine(command, cwd=None):
-            self.assertEqual(command[command.index("--throttle-ms") + 1], "5")
-            scales.append((command[command.index("--scale") + 1], "--amp" in command))
-            raise subprocess.CalledProcessError(1, command, output=said)
+        def tries(folder, enough=lambda command: False, upscale=1):
+            used = []
 
-        with tempfile.TemporaryDirectory() as folder, patch.object(MODULE, "probe_video", return_value=info), \
-                patch.object(MODULE, "validate_engine_command"), patch.object(MODULE, "run_command", engine):
-            with self.assertRaisesRegex(MODULE.PipelineError, "enough memory for 1080x1920"):
-                MODULE.interpolate_gmfss(Path("in.mp4"), Path(folder) / "out.mp4", 60.0, config, "gmfss", "anime", 1.0,
-                                         None, None, Path(folder), False, 1, "auto", 5, "standard", "off")
-        self.assertEqual(scales, [("1.0", True), ("0.5", True), ("0.25", True)])
+            def engine(command, cwd=None):
+                self.assertEqual(command[command.index("--throttle-ms") + 1], "5")
+                self.assertIn("--amp", command)
+                used.append((command[command.index("--scale") + 1], "--half-size" in command))
+                if not enough(command):
+                    raise subprocess.CalledProcessError(1, command, output=said)
+                Path(command[command.index("--output") + 1]).write_text("video")
+
+            def mux(silent, source, output, config, slow, info):
+                output.write_text("final")
+                used.append((info.width, info.height))
+
+            with patch.object(MODULE, "probe_video", side_effect=lambda path: half if "silent" in path.name else full), \
+                    patch.object(MODULE, "validate_engine_command"), patch.object(MODULE, "run_command", engine), \
+                    patch.object(MODULE, "mux_final", mux), \
+                    patch.object(MODULE, "upscale", side_effect=lambda video, info, *_: (video, info)) as enlarge:
+                try:
+                    MODULE.interpolate_gmfss(Path("in.mp4"), Path(folder) / "out.mp4", 60.0, {"gmfss_anime": {"command": template}},
+                                             "gmfss", "anime", 1.0, None, None, Path(folder), False, 1, "auto", 5, "standard",
+                                             "off", upscale)
+                finally:
+                    if enlarge.called:
+                        self.assertEqual(enlarge.call_args[0][1], half)
+            return used
+
+        with tempfile.TemporaryDirectory() as folder:
+            order = [("1.0", False), ("0.5", False), ("1.0", True)]
+            self.assertEqual(tries(folder, lambda command: "--half-size" in command), [*order, (1080, 1922)])
+            self.assertEqual(tries(folder, lambda command: "--half-size" in command, 2), [*order, (2160, 3844)])
+            with self.assertRaisesRegex(MODULE.PipelineError, "enough memory for 1080x1922"):
+                tries(folder)
 
     def test_h264_is_8_bit_and_software_encoders_come_last(self):
         info = MODULE.VideoInfo(1920, 1080, 480.0, 1.0, 480, "hevc", "yuv420p", False, False)

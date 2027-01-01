@@ -277,6 +277,11 @@ def video_size(info: VideoInfo) -> tuple[int, int]:
     return info.width - info.width % 2, info.height - info.height % 2
 
 
+def half_size(info: VideoInfo) -> VideoInfo:
+    """What the engine reads with --half-size."""
+    return replace(info, width=info.width // 4 * 2, height=info.height // 4 * 2)
+
+
 def check_engine_resolution(silent_info: VideoInfo, info: VideoInfo) -> None:
     if (silent_info.width, silent_info.height) != video_size(info):
         raise PipelineError(
@@ -791,7 +796,7 @@ def interpolate_gmfss(
         options.extend(["--throttle-ms", str(throttle_ms)])
     command.extend(options)
     choose_amd_library([(info, scale)])
-    lighter = [value for value in (0.5, 0.25) if value < scale]
+    made = info  # the size the engine works at
     while True:
         try:
             run_command(command, cwd=cwd)
@@ -801,13 +806,21 @@ def interpolate_gmfss(
                 raise  # The engine found no GPU it can use and said why; another try would too.
             amp = "--amp" in command
             if "out of memory" in str(exc.output or "").lower():
-                if not lighter:
+                if scale > 0.5:
+                    scale = 0.5
+                    print("VFI_NOTICE GPU memory limit reached; retrying at motion scale 0.5", flush=True)
+                elif made is info and any(Path(part).name == "inference_video.py" for part in command):
+                    # The picture itself takes the memory: a lower motion scale does not change that.
+                    made = half_size(info)
+                    scale = min(requested_scale, 0.5) if uhd_mode == "memory" else requested_scale
+                    options.append("--half-size")
+                    print(f"VFI_NOTICE GPU memory limit reached; interpolating at half size, {made.width}x{made.height}", flush=True)
+                else:
                     raise PipelineError(
                         f"This graphics card does not have enough memory for {info.width}x{info.height}. Use a "
                         "smaller video or the RIFE 4.25 model, and close other programs that use the card."
                     ) from exc
-                values["scale"] = str(lighter.pop(0))
-                print(f"VFI_NOTICE GPU memory limit reached; retrying at motion scale {values['scale']}", flush=True)
+                values["scale"] = str(scale)
                 command = [*resolve_engine_python(render_template(template, values)), *options]
                 if not amp and "--amp" in command:
                     command.remove("--amp")
@@ -819,8 +832,11 @@ def interpolate_gmfss(
             silent_video.unlink(missing_ok=True)
     if not silent_video.exists():
         raise PipelineError(f"GMFSS tidak membuat output yang diharapkan: {silent_video}")
-    check_engine_resolution(probe_video(silent_video), info)
-    silent_video, info = upscale(silent_video, info, upscale_factor, command[0], cwd)
+    check_engine_resolution(probe_video(silent_video), made)
+    silent_video, _ = upscale(silent_video, made, upscale_factor, command[0], cwd)
+    if upscale_factor > 1:
+        width, height = video_size(info)
+        info = replace(info, width=width * upscale_factor, height=height * upscale_factor)
     # In the temporary folder until complete: stopping the job must not leave a broken video.
     partial = silent_video.with_name(f"final{output_path.suffix}")
     mux_final(silent_video, input_path, partial, config, slow_motion_factor, info)

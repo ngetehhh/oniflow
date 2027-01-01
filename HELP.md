@@ -76,9 +76,11 @@ Settings > Application > OniCaption.
 
 ### GPU VRAM is insufficient
 
-4K video with GMFSS needs more than 11 GB of graphics memory. Use the RIFE 4.25 model, or make the video smaller. In
-After Effects it is enough to scale a 4K layer down to a 1080p composition, before adding effects or masks.
-For smaller videos use Fast quality or Memory Saver, and close other programs that use the graphics card.
+4K video with GMFSS needs more than 11 GB of graphics memory. When the memory is not enough, Oniflow interpolates at half
+the width and height and enlarges the result to the full size, so it is a little softer. For a sharper result use the
+RIFE 4.25 model. In After Effects, interpolate a 4K layer that is scaled down in a 1080p composition before adding
+effects or masks: it is then interpolated at the size it is shown, which is faster and loses nothing you see.
+Precomposing the layer with its effects (Move all attributes) does the same. Also close other programs that use the card.
 
 ### Unsupported encoder
 

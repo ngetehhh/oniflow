@@ -1317,6 +1317,7 @@ async function interpolateLayer(item, folder) {
       // The frames wait for these; preparing is only needed the first time for every video size.
       if (line.includes("loading TensorRT")) setItem(item, item.status, "Loading TensorRT, can take a minute…");
       if (line.includes("preparing TensorRT")) setItem(item, item.status, "First time: preparing TensorRT, can take a few minutes…");
+      if (line.includes("interpolating at half size")) item.halfSize = true;
       const match = line.match(PROGRESS_RE);
       if (!match) return;
       const now = Date.now();
@@ -1409,8 +1410,10 @@ async function interpolate() {
   const elapsed = formatTime((Date.now() - state.started) / 1000);
   if (done) {
     const hidden = state.settings.hideOriginal ? " The originals are hidden." : "";
+    const halves = queue.filter((item) => item.status === "done" && item.halfSize).map((item) => item.layer.name);
+    const softer = halves.length ? `\nToo large for this graphics card's memory, so made at half size and enlarged: ${halves.join(", ")}` : "";
     const problems = failures.length ? `\n\n${failures.join("\n")}` : "";
-    setMessage(`${done} layer${done > 1 ? "s" : ""} interpolated in ${elapsed}.${hidden}\nSaved in ${folder}${problems}`, failures.length ? "error" : "ok");
+    setMessage(`${done} layer${done > 1 ? "s" : ""} interpolated in ${elapsed}.${hidden}\nSaved in ${folder}${softer}${problems}`, failures.length ? "error" : "ok");
     if (state.settings.openFolder) childProcess.spawn("explorer", [folder], { detached: true }).unref();
   } else if (state.cancelled) {
     setMessage("Cancelled.");

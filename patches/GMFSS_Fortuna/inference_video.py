@@ -90,6 +90,7 @@ parser.add_argument('--amp', dest='amp', action='store_true', help='mixed precis
 parser.add_argument('--throttle-ms', dest='throttle_ms', type=int, default=0, help='delay after each source frame')
 parser.add_argument('--UHD', dest='UHD', action='store_true', help='support 4k video')
 parser.add_argument('--scale', dest='scale', type=float, default=1.0, help='Try scale=0.5 for 4k video')
+parser.add_argument('--half-size', dest='half_size', action='store_true', help='read the video at half its width and height')
 parser.add_argument('--skip', dest='skip', action='store_true', help='whether to remove static frames before processing')
 parser.add_argument('--fps', dest='fps', type=float, default=None)
 parser.add_argument('--png', dest='png', action='store_true', help='whether to vid_out png format vid_outs')
@@ -334,7 +335,7 @@ def process_video(user_args, videos_left=1):
             args.fps = fps * args.multi
         else:
             fpsNotAssigned = False
-        videogen = read_video(args.video)
+        videogen = read_video(args.video, args.half_size)
         lastframe = next(videogen)
         fourcc = cv2.VideoWriter_fourcc('m', 'p', '4', 'v')
         video_path_wo_ext, ext = os.path.splitext(args.video)

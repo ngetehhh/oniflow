@@ -141,9 +141,11 @@ def video_details(path):
     return VideoDetails(video["index"], width, height, fps, length or len(packets), bool(length))
 
 
-def read_video(path):
+def read_video(path, half_size=False):
     """The video's frames as RGB, turned the way players show them and evenly spaced in time."""
     details = video_details(path)
+    if half_size:  # Oniflow expects these sizes, see half_size in anime_vfi.py
+        details = details._replace(width=details.width // 4 * 2, height=details.height // 4 * 2)
     # The fps filter leaves out a last frame without a length, so it is held a little and cut to size.
     even = f"fps={exact_rate(details.fps)},tpad=stop=2:stop_mode=clone," if details.uneven else ""
     if even:
