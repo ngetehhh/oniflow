@@ -1,5 +1,5 @@
 #define MyAppName "Oniflow"
-#define MyAppVersion "0.9.40-beta"
+#define MyAppVersion "0.9.41-beta"
 #define MyAppPublisher "Oniven"
 #define MyAppExeName "Oniflow.exe"
 #define MyAppURL "https://www.instagram.com/oniven.tt/"
@@ -52,8 +52,8 @@ ExtraDiskSpaceRequired={#PackRawBytes}
 Source: "release\Oniflow\*"; DestDir: "{app}"; Excludes: "\work\python-runtime,\tools,\work\GMFSS_Fortuna\train_log*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Oniflow"; Filename: "{app}\{#MyAppExeName}"
-Name: "{autodesktop}\Oniflow"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{group}\Oniflow"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "Oniven.Oniflow"
+Name: "{autodesktop}\Oniflow"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "Oniven.Oniflow"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"

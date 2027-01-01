@@ -778,6 +778,47 @@ class ProductTests(unittest.TestCase):
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=True)
         self.assertEqual(json.loads(result.stdout), list(anime_vfi_gui.AE_EFFECT_VERSIONS))
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows taskbar")
+    def test_pinning_the_window_pins_oniflow_and_not_python(self):
+        import tkinter
+        gui = anime_vfi_gui
+        window = tkinter.Tk()
+        try:
+            window.withdraw()
+            window.update()
+            handle = ctypes.windll.user32.GetParent(window.winfo_id())
+            gui.set_taskbar_identity(handle, Path("C:/My Apps/Oniflow.exe"))
+            script = """
+                Add-Type @'
+                using System; using System.Runtime.InteropServices;
+                [StructLayout(LayoutKind.Sequential, Pack = 4)] public struct Key { public Guid group; public uint number; }
+                [StructLayout(LayoutKind.Sequential)] public struct Value { public ushort kind, a, b, c; public IntPtr text, d; }
+                [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+                public interface IStore { void Count(out uint n); void At(uint i, out Key k); void Get(ref Key k, out Value v); }
+                public static class Window {
+                    [DllImport("shell32.dll", PreserveSig = false)]
+                    static extern void SHGetPropertyStoreForWindow(IntPtr w, ref Guid id, out IStore store);
+                    public static string Read(long w, uint number) {
+                        Guid id = typeof(IStore).GUID; IStore store; Value value;
+                        SHGetPropertyStoreForWindow(new IntPtr(w), ref id, out store);
+                        Key key = new Key { group = new Guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3"), number = number };
+                        store.Get(ref key, out value);
+                        return Marshal.PtrToStringUni(value.text);
+                    }
+                }
+'@
+                2..5 | ForEach-Object { [Window]::Read(HANDLE, $_) }""".replace("HANDLE", str(handle))
+            with tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / "read.ps1"
+                file.write_text(script, encoding="utf-8")
+                result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(file)],
+                                        capture_output=True, text=True)
+        finally:
+            window.destroy()
+        self.assertEqual(result.stdout.split("\n")[:4], [
+            '"C:\\My Apps\\Oniflow.exe"', "C:\\My Apps\\Oniflow.exe,0", "Oniflow", gui.TASKBAR_ID], result.stderr)
+        self.assertIn(f'AppUserModelID: "{gui.TASKBAR_ID}"', (ROOT / "installer.iss").read_text(encoding="utf-8"))
+
     @unittest.skipUnless(shutil.which("node"), "needs Node.js")
     def test_panel_interpolates_a_video_at_the_size_the_comp_shows(self):
         script = (ROOT / "ae-extension" / "host.jsx").read_text(encoding="utf-8") + """

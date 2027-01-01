@@ -107,7 +107,7 @@ DEFAULT_SETTINGS = {
     "bg_amount": 40,
     "bg_dim": 35,
 }
-APP_VERSION = "0.9.40-beta"
+APP_VERSION = "0.9.41-beta"
 UPDATE_REQUEST_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "User-Agent": f"Oniflow/{APP_VERSION}",
@@ -1767,6 +1767,38 @@ class ShellExecuteInfo(ctypes.Structure):
     ]
 
 
+TASKBAR_ID = "Oniven.Oniflow"  # also in installer.iss
+
+
+class PropertyKey(ctypes.Structure):
+    _fields_ = [("group", ctypes.c_ubyte * 16), ("number", wintypes.DWORD)]
+
+
+class PropertyText(ctypes.Structure):
+    """A PROPVARIANT that holds text."""
+    _fields_ = [("kind", ctypes.c_ushort), ("reserved", ctypes.c_ushort * 3), ("text", wintypes.LPCWSTR),
+                ("unused", ctypes.c_void_p)]
+
+
+def set_taskbar_identity(hwnd: int, executable: Path) -> None:
+    """Pin Oniflow.exe with its own name and icon: the window belongs to pythonw.exe, which
+    Windows would pin instead."""
+    store = ctypes.c_void_p()
+    interface = uuid.UUID("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99").bytes_le  # IPropertyStore
+    ctypes.OleDLL("shell32").SHGetPropertyStoreForWindow(wintypes.HWND(hwnd), interface, ctypes.byref(store))
+    table = ctypes.cast(ctypes.cast(store, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])
+    set_value = ctypes.WINFUNCTYPE(
+        ctypes.HRESULT, ctypes.c_void_p, ctypes.POINTER(PropertyKey), ctypes.POINTER(PropertyText))(table[6])
+    group = (ctypes.c_ubyte * 16)(*uuid.UUID("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3").bytes_le)  # AppUserModel
+    try:
+        # Command, icon and name first: Windows reads them when the ID is set.
+        for number, text in ((2, f'"{executable}"'), (3, f"{executable},0"), (4, "Oniflow"), (5, TASKBAR_ID)):
+            set_value(store, PropertyKey(group, number), PropertyText(kind=31, text=text))  # 31: VT_LPWSTR
+    finally:
+        release(store)
+
+
 def run_as_administrator(program: str, arguments: str) -> int | None:
     """Run hidden and wait. Returns the exit code, or None when the permission was refused."""
     # Asked from Oniflow's own window: from a background process Windows only blinks in the taskbar.
@@ -2370,7 +2402,17 @@ class AnimeVfiPro:
                 except Exception:
                     pass
 
+        def apply_identity() -> None:
+            executable = ROOT / "Oniflow.exe"
+            if sys.platform == "win32" and executable.is_file():
+                try:
+                    handle = window.winfo_id()
+                    set_taskbar_identity(ctypes.windll.user32.GetParent(handle) or handle, executable)
+                except Exception:
+                    pass  # only the pinned icon depends on it
+
         apply_icon()
+        window.after(50, apply_identity)
         window.after(50, apply_icon)
         window.after(250, apply_icon)
 
@@ -4961,6 +5003,8 @@ try {
 def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "--ae-job":
         sys.exit(run_ae_job(Path(sys.argv[2])))
+    if sys.platform == "win32":  # all windows of the app under one taskbar button
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(TASKBAR_ID)
     root = CTkDnD()
     AnimeVfiPro(root)
     root.mainloop()
